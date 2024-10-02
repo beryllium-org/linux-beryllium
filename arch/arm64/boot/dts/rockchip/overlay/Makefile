@@ -107,4 +107,22 @@ dtbotxt-$(CONFIG_ARCH_ROCKCHIP) += \
 
 dtb-y += $(dtbo-y) $(scr-y) $(dtbotxt-y)
 
+DTC_FLAGS += -@
+
+quiet_cmd_rockchip_scr = MKIMAGE $@
+      cmd_rockchip_scr = $(BASH) $(MKIMAGE) -C none -A $(ARCH) -T script -d $< $@
+
+$(obj)/%.scr: $(src)/%.scr-cmd FORCE
+	$(call if_changed,rockchip_scr)
+
 clean-files    := *.dtbo *.scr
+
+# dtbs-list and dtbs_install both use paths relative to the object tree.
+ifdef building_out_of_srctree
+# All inputs use $(src). Do not resolve the copy target to its source.
+VPATH :=
+$(obj)/README.rockchip-overlays: $(src)/README.rockchip-overlays FORCE
+	$(call if_changed,copy)
+
+clean-files += README.rockchip-overlays
+endif

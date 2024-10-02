@@ -1,4 +1,9 @@
 # SPDX-License-Identifier: GPL-2.0
+
+# Standalone bootloader overlays resolve labels in the base device tree.
+DTC_FLAGS += -@
+subdir-$(CONFIG_ARCH_ROCKCHIP) += overlay
+
 dtb-$(CONFIG_ARCH_ROCKCHIP) += px30-cobra-ltk050h3146w-a2.dtb
 dtb-$(CONFIG_ARCH_ROCKCHIP) += px30-cobra-ltk050h3146w.dtb
 dtb-$(CONFIG_ARCH_ROCKCHIP) += px30-cobra-ltk050h3148w.dtb
