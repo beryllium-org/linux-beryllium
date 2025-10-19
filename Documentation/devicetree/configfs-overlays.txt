@@ -1,0 +1,44 @@
+Using the configfs overlay interface
+
+These examples assume configfs is mounted at /config. Create and manage
+overlays with standard file operations under /config/device-tree/overlays.
+Note that this is a debug level interface, for use by developers and
+not necessarily something accessed by normal users due to the
+security implications of having direct access to the kernel's device tree.
+
+* To create an overlay you mkdir the directory:
+
+	# mkdir /config/device-tree/overlays/foo
+
+* Either you echo the overlay firmware file to the path property file.
+
+	# echo foo.dtbo >/config/device-tree/overlays/foo/path
+
+* Or you cat the contents of the overlay to the dtbo file
+
+	# cat foo.dtbo >/config/device-tree/overlays/foo/dtbo
+
+Check status after closing the file, especially after a binary write.
+Configfs invokes the dtbo handler on close and does not return its error
+through write(2) or close(2).
+
+	# cat /config/device-tree/overlays/foo/status
+
+An applied overlay reports "applied". A failed application is rolled back
+when possible. If rollback fails and a changeset remains, status reports
+"remove-required". Both states block rmdir and further uploads.
+
+To remove the changeset, write 1 to remove before deleting the directory:
+
+	# echo 1 >/config/device-tree/overlays/foo/remove
+	# cat /config/device-tree/overlays/foo/status
+	# rmdir /config/device-tree/overlays/foo
+
+If removal fails, check status again. If it is not "unapplied", remove
+any dependent overlays first and retry the remove operation. A notifier
+can report an error after removal has completed; in that case status is
+"unapplied" and rmdir is safe. Use a fresh directory for a new overlay.
+
+The path attribute names a file in the firmware search path. The dtbo
+attribute accepts a binary overlay of up to 1 MiB from userspace without
+requiring the file to be visible in the kernel's filesystem namespace.

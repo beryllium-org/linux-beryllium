@@ -126,4 +126,16 @@ config OF_OVERLAY_KUNIT_TEST
 config OF_NUMA
 	bool
 
+config OF_CONFIGFS
+	bool "Device tree overlay configfs interface"
+	depends on SYSFS && FW_LOADER=y
+	select CONFIGFS_FS
+	select OF_OVERLAY
+	help
+	  Allow privileged users to apply and remove live device tree
+	  overlays through configfs. This can create or destroy devices
+	  at runtime. See Documentation/devicetree/configfs-overlays.txt.
+
+	  If unsure, say N.
+
 endif # OF
