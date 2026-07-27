@@ -452,6 +452,7 @@ static int hdmi_codec_startup(struct snd_pcm_substream *substream,
 	bool tx = substream->stream == SNDRV_PCM_STREAM_PLAYBACK;
 	bool has_capture = !hcp->hcd.no_i2s_capture;
 	bool has_playback = !hcp->hcd.no_i2s_playback;
+	bool started = false;
 	int ret = 0;
 
 	if (!((has_playback && tx) || (has_capture && !tx)))
@@ -467,13 +468,14 @@ static int hdmi_codec_startup(struct snd_pcm_substream *substream,
 		ret = hcp->hcd.ops->audio_startup(dai->dev->parent, hcp->hcd.data);
 		if (ret)
 			return ret;
+		started = true;
 	}
 
 	if (tx && hcp->hcd.ops->get_eld) {
 		ret = hcp->hcd.ops->get_eld(dai->dev->parent, hcp->hcd.data,
 					    hcp->eld, sizeof(hcp->eld));
 		if (ret)
-			return ret;
+			goto err;
 
 		/* An empty ELD means no sink is connected; nothing to parse. */
 		if (hcp->eld[0])
@@ -484,14 +486,18 @@ static int hdmi_codec_startup(struct snd_pcm_substream *substream,
 
 		ret = snd_pcm_hw_constraint_eld(substream->runtime, hcp->eld);
 		if (ret)
-			return ret;
+			goto err;
 
 		/* Select chmap supported */
 		hdmi_codec_eld_chmap(hcp);
 	}
 
 	hcp->busy = true;
+	return 0;
 
+err:
+	if (started)
+		hcp->hcd.ops->audio_shutdown(dai->dev->parent, hcp->hcd.data);
 	return ret;
 }
 
