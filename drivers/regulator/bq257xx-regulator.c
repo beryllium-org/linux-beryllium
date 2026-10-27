@@ -142,6 +142,7 @@ static void bq257xx_reg_dt_parse_gpio(struct platform_device *pdev)
 static int bq257xx_regulator_probe(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
+	struct bq257xx_device *bq = dev_get_drvdata(dev->parent);
 	struct bq257xx_reg_data *pdata;
 	struct regulator_config cfg = {};
 
@@ -152,6 +153,12 @@ static int bq257xx_regulator_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	pdata->desc = bq25703_vbus_desc;
+	if (bq->type == SC8886) {
+		pdata->desc.linear_min_sel = SC8886_OTG_VOLT_MIN_REG;
+		pdata->desc.min_uV = SC8886_OTG_VOLT_MIN_UV;
+		pdata->desc.uV_step = SC8886_OTG_VOLT_STEP_UV;
+		pdata->desc.n_voltages = SC8886_OTG_VOLT_MAX_REG + 1;
+	}
 
 	platform_set_drvdata(pdev, pdata);
 	bq257xx_reg_dt_parse_gpio(pdev);
