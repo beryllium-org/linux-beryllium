@@ -19,6 +19,7 @@
 
 #include "panthor_device.h"
 #include "panthor_gpu.h"
+#include "panthor_sky1.h"
 #include "panthor_gpu_regs.h"
 #include "panthor_hw.h"
 
@@ -59,8 +60,16 @@ struct panthor_gpu {
 
 static void panthor_gpu_coherency_set(struct panthor_device *ptdev)
 {
-	gpu_write(ptdev->gpu->iomem, GPU_COHERENCY_PROTOCOL,
-		  ptdev->gpu_info.selected_coherency);
+	u32 val = ptdev->gpu_info.selected_coherency;
+
+	if (panthor_is_sky1(ptdev) && val != GPU_COHERENCY_NONE) {
+		u32 features = gpu_read(ptdev->gpu->iomem, GPU_COHERENCY_FEATURES);
+
+		if (features & GPU_COHERENCY_SHAREABLE_CACHE)
+			val |= GPU_COHERENCY_SHAREABLE_CACHE;
+	}
+
+	gpu_write(ptdev->gpu->iomem, GPU_COHERENCY_PROTOCOL, val);
 }
 
 static void panthor_gpu_l2_config_set(struct panthor_device *ptdev)
@@ -170,7 +179,10 @@ int panthor_gpu_init(struct panthor_device *ptdev)
 	if (ret)
 		return ret;
 
-	irq = platform_get_irq_byname(to_platform_device(ptdev->base.dev), "gpu");
+	if (panthor_is_sky1(ptdev))
+		irq = platform_get_irq(to_platform_device(ptdev->base.dev), 2);
+	else
+			irq = platform_get_irq_byname(to_platform_device(ptdev->base.dev), "gpu");
 	if (irq < 0)
 		return irq;
 
@@ -493,7 +505,9 @@ int panthor_gpu_coherency_init(struct panthor_device *ptdev)
 	ptdev->gpu_info.selected_coherency = GPU_COHERENCY_NONE;
 	ptdev->coherent = device_get_dma_attr(ptdev->base.dev) == DEV_DMA_COHERENT;
 
-	if (!ptdev->coherent)
+	if (panthor_is_sky1(ptdev))
+		ptdev->coherent = false;
+	else if (!ptdev->coherent)
 		return 0;
 
 	/* Check if the ACE-Lite coherency protocol is actually supported by the GPU.
