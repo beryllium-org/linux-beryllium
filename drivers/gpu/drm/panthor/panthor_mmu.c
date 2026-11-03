@@ -31,6 +31,7 @@
 #include <linux/sizes.h>
 
 #include "panthor_device.h"
+#include "panthor_sky1.h"
 #include "panthor_gem.h"
 #include "panthor_gpu.h"
 #include "panthor_gpu_regs.h"
@@ -2172,7 +2173,7 @@ void panthor_vm_heaps_sizes(struct panthor_file *pfile, struct drm_memory_stats 
 	xa_unlock(&pfile->vms->xa);
 }
 
-static u64 mair_to_memattr(u64 mair, bool coherent)
+static u64 mair_to_memattr(u64 mair, bool coherent, bool force_nc)
 {
 	u64 memattr = 0;
 	u32 i;
@@ -2190,17 +2191,25 @@ static u64 mair_to_memattr(u64 mair, bool coherent)
 			out_attr = AS_MEMATTR_AARCH64_INNER_OUTER_NC |
 				   AS_MEMATTR_AARCH64_SH_MIDGARD_INNER |
 				   AS_MEMATTR_AARCH64_INNER_ALLOC_EXPL(false, false);
+		} else if (force_nc) {
+			/* GPU not fully coherent and no IOMMU to override
+			 * memory attributes at the bus level. Even with
+			 * ACE-Lite, GPU L2 may not evict to SLC in time
+			 * for non-snooping masters like the DPU.
+			 * Force NC to guarantee DRAM visibility.
+			 */
+			out_attr = AS_MEMATTR_AARCH64_INNER_OUTER_NC |
+				   AS_MEMATTR_AARCH64_SH_MIDGARD_INNER |
+				   AS_MEMATTR_AARCH64_INNER_ALLOC_EXPL(false, false);
 		} else {
 			out_attr = AS_MEMATTR_AARCH64_INNER_OUTER_WB |
 				   AS_MEMATTR_AARCH64_INNER_ALLOC_EXPL(inner & 1, inner & 2);
-			/* Use SH_MIDGARD_INNER mode when device isn't coherent,
-			 * so SH_IS, which is used when IOMMU_CACHE is set, maps
-			 * to Mali's internal-shareable mode. As per the Mali
-			 * Spec, inner and outer-shareable modes aren't allowed
-			 * for WB memory when coherency is disabled.
+			/* Use SH_MIDGARD_INNER mode when device isn't fully
+			 * coherent, so SH_IS, which is used when IOMMU_CACHE
+			 * is set, maps to Mali's internal-shareable mode.
 			 * Use SH_CPU_INNER mode when coherency is enabled, so
-			 * that SH_IS actually maps to the standard definition of
-			 * inner-shareable.
+			 * that SH_IS actually maps to the standard definition
+			 * of inner-shareable.
 			 */
 			if (!coherent)
 				out_attr |= AS_MEMATTR_AARCH64_SH_MIDGARD_INNER;
@@ -2936,7 +2945,9 @@ panthor_vm_create(struct panthor_device *ptdev, bool for_mcu,
 		goto err_sched_fini;
 
 	mair = io_pgtable_ops_to_pgtable(vm->pgtbl_ops)->cfg.arm_lpae_s1_cfg.mair;
-	vm->memattr = mair_to_memattr(mair, ptdev->coherent);
+	vm->memattr = mair_to_memattr(mair, ptdev->coherent,
+			      panthor_is_sky1(ptdev) &&
+			      !device_iommu_mapped(ptdev->base.dev));
 
 	mutex_lock(&ptdev->mmu->vm.lock);
 	list_add_tail(&vm->node, &ptdev->mmu->vm.list);
@@ -3408,7 +3419,10 @@ int panthor_mmu_init(struct panthor_device *ptdev)
 	mmu->iomem = ptdev->iomem + MMU_AS_BASE;
 	ptdev->mmu = mmu;
 
-	irq = platform_get_irq_byname(to_platform_device(ptdev->base.dev), "mmu");
+	if (panthor_is_sky1(ptdev))
+		irq = platform_get_irq(to_platform_device(ptdev->base.dev), 1);
+	else
+		irq = platform_get_irq_byname(to_platform_device(ptdev->base.dev), "mmu");
 	if (irq <= 0)
 		return -ENODEV;
 

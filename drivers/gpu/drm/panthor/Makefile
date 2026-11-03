@@ -13,6 +13,8 @@ panthor-y := \
 	panthor_pwr.o \
 	panthor_sched.o
 
+panthor-$(CONFIG_ACPI) += panthor_sky1.o
+
 obj-$(CONFIG_DRM_PANTHOR) += panthor.o
 
 CFLAGS_panthor_gpu.o := -I$(src)

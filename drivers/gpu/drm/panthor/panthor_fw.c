@@ -19,6 +19,7 @@
 #include <drm/drm_print.h>
 
 #include "panthor_device.h"
+#include "panthor_sky1.h"
 #include "panthor_fw.h"
 #include "panthor_fw_regs.h"
 #include "panthor_gem.h"
@@ -1506,7 +1507,10 @@ int panthor_fw_init(struct panthor_device *ptdev)
 	INIT_LIST_HEAD(&fw->sections);
 	INIT_DELAYED_WORK(&fw->watchdog.ping_work, panthor_fw_ping_work);
 
-	irq = platform_get_irq_byname(to_platform_device(ptdev->base.dev), "job");
+	if (panthor_is_sky1(ptdev))
+		irq = platform_get_irq(to_platform_device(ptdev->base.dev), 0);
+	else
+		irq = platform_get_irq_byname(to_platform_device(ptdev->base.dev), "job");
 	if (irq <= 0)
 		return -ENODEV;
 
