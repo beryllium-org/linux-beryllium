@@ -2881,6 +2881,15 @@ scmi_txrx_setup(struct scmi_info *info, struct fwnode_handle *fwnode,
 	return ret;
 }
 
+/* Legacy CIX mailbox firmware describes protocols as ACPI children. */
+static bool scmi_uses_protocol_children(struct fwnode_handle *fwnode)
+{
+	struct acpi_device *adev = to_acpi_device_node(fwnode);
+
+	return !is_acpi_node(fwnode) ||
+	       (adev && acpi_dev_hid_uid_match(adev, "CIXHA006", NULL));
+}
+
 /**
  * scmi_channels_setup  - Helper to initialize all required channels
  *
@@ -2909,7 +2918,7 @@ static int scmi_channels_setup(struct scmi_info *info)
 	if (ret)
 		return ret;
 
-	if (!is_acpi_node(fwnode)) {
+	if (scmi_uses_protocol_children(fwnode)) {
 		fwnode_for_each_available_child_node_scoped(fwnode, child) {
 			u32 prot_id;
 
@@ -3440,7 +3449,7 @@ static int scmi_probe(struct platform_device *pdev)
 
 	scmi_enable_matching_quirks(info);
 
-	if (!is_acpi_node(dev_fwnode(dev))) {
+	if (scmi_uses_protocol_children(dev_fwnode(dev))) {
 		fwnode_for_each_available_child_node(dev_fwnode(dev), child) {
 			u32 prot_id;
 

@@ -7,6 +7,7 @@
 
 #define pr_fmt(fmt) KBUILD_MODNAME ": " fmt
 
+#include <linux/acpi.h>
 #include <linux/types.h>
 #include <linux/module.h>
 #include <linux/property.h>
@@ -564,6 +565,16 @@ free_dev:
 	return NULL;
 }
 
+static bool scmi_perf_has_power_domains(struct fwnode_handle *fwnode,
+				       struct device *parent)
+{
+	struct acpi_device *adev = ACPI_COMPANION(parent);
+
+	/* Legacy CIX ACPI firmware can omit the provider property. */
+	return fwnode_property_present(fwnode, "#power-domain-cells") ||
+	       (adev && acpi_dev_hid_uid_match(adev, "CIXHA006", NULL));
+}
+
 static struct scmi_device *
 _scmi_device_create(struct fwnode_handle *fwnode, struct device *parent,
 		    int protocol, const char *name)
@@ -572,7 +583,7 @@ _scmi_device_create(struct fwnode_handle *fwnode, struct device *parent,
 
 	/* The perf device is only needed when it provides power domains. */
 	if (protocol == SCMI_PROTOCOL_PERF && !strcmp(name, "perf") &&
-	    !fwnode_property_present(fwnode, "#power-domain-cells"))
+	    !scmi_perf_has_power_domains(fwnode, parent))
 		return NULL;
 
 	sdev = __scmi_device_create(fwnode, parent, protocol, name);

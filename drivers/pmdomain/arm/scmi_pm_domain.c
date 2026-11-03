@@ -108,9 +108,15 @@ static int scmi_pm_domain_probe(struct scmi_device *sdev)
 	scmi_pd_data->domains = domains;
 	scmi_pd_data->num_domains = num_domains;
 
-	ret = of_genpd_add_provider_onecell(np, scmi_pd_data);
-	if (ret)
-		goto err_rm_genpds;
+	/* Register DT provider if a device tree node is available.
+	 * Under ACPI, domains are still globally registered by
+	 * pm_genpd_init() and consumers attach by name.
+	 */
+	if (np) {
+		ret = of_genpd_add_provider_onecell(np, scmi_pd_data);
+		if (ret)
+			goto err_rm_genpds;
+	}
 
 	dev_set_drvdata(dev, scmi_pd_data);
 
@@ -126,8 +132,10 @@ static int scmi_pm_domain_probe(struct scmi_device *sdev)
 
 	return 0;
 err_rm_genpds:
-	for (i = num_domains - 1; i >= 0; i--)
-		pm_genpd_remove(domains[i]);
+	for (i = num_domains - 1; i >= 0; i--) {
+		if (domains[i])
+			pm_genpd_remove(domains[i]);
+	}
 
 	return ret;
 }
@@ -144,7 +152,8 @@ static void scmi_pm_domain_remove(struct scmi_device *sdev)
 	/* Remove any parent-child relationships established at probe time */
 	of_genpd_remove_child_ids(np, scmi_pd_data);
 
-	of_genpd_del_provider(np);
+	if (np)
+		of_genpd_del_provider(np);
 
 	for (i = 0; i < scmi_pd_data->num_domains; i++) {
 		if (!scmi_pd_data->domains[i])
@@ -165,6 +174,7 @@ static struct scmi_driver scmi_power_domain_driver = {
 	.remove = scmi_pm_domain_remove,
 	.id_table = scmi_id_table,
 };
+
 module_scmi_driver(scmi_power_domain_driver);
 
 MODULE_AUTHOR("Sudeep Holla <sudeep.holla@arm.com>");
