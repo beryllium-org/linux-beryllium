@@ -28,6 +28,25 @@ enum {
 	AUDIO_CLK_NUM,
 };
 
+enum {
+	LK_I2S0_SC_ALC5682_CODEC = 0,
+	LK_I2S3_MC_ALC1019_PA,
+	LK_I2S5_DP0,
+	LK_I2S6_DP1,
+	LK_I2S7_DP2,
+	LK_I2S8_DP3,
+	LK_I2S9_DP4,
+
+	LK_MAX
+};
+
+/*
+ * On-board links are the entries below LK_I2S5_DP0; the ACPI-enumerated
+ * DP audio links (\_SB.DP0x) are the rest. Runtime bounds checks live in
+ * cix_card_acpi_i2s_link_present()/cix_card_acpi_dp_link_present().
+ */
+#define SKY1_CARD_DP_LINK_COUNT		(LK_MAX - LK_I2S5_DP0)
+
 struct dai_link_info {
 	struct clk *clk_mclk;
 	struct clk *clks[AUDIO_CLK_NUM];
@@ -61,4 +80,7 @@ struct cix_asoc_card {
 
 int cix_card_parse_of(struct cix_asoc_card *priv);
 int cix_card_parse_acpi(struct cix_asoc_card *priv);
+int cix_card_parse_acpi_dp(struct cix_asoc_card *priv, unsigned int dp_idx);
+bool cix_card_acpi_i2s_link_present(unsigned int link_idx);
+bool cix_card_acpi_dp_link_present(unsigned int dp_idx);
 #endif
