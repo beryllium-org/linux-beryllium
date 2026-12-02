@@ -299,7 +299,8 @@ static irqreturn_t cdns_i2s_mc_isr(int irq, void *devid)
 
 	u32 stat, stat_mask = 0;
 
-	regmap_read(i2s_mc_priv->regmap, I2S_INTR_STAT, &stat);
+	if (regmap_read(i2s_mc_priv->regmap, I2S_INTR_STAT, &stat))
+		return IRQ_NONE;
 	if (!stat)
 		return IRQ_NONE;
 

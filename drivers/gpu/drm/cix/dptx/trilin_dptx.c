@@ -3498,6 +3498,7 @@ end1:
 static int dptx_register_audio_device(struct trilin_dp *dp)
 {
 	struct dptx_audio *dptx_aud = &dp->dp_audio;
+	struct platform_device *pdev;
 	struct hdmi_codec_pdata codec_data = {
 		.ops = &dptx_audio_codec_ops,
 		.spdif = 0,
@@ -3505,12 +3506,16 @@ static int dptx_register_audio_device(struct trilin_dp *dp)
 		.max_i2s_channels = 8,
 		.data = dp,
 	};
+	mutex_init(&dptx_aud->plugged_lock);
 	dptx_aud->running = false;
-	dptx_aud->pdev = platform_device_register_data(
+	pdev = platform_device_register_data(
 		dp->dev, HDMI_CODEC_DRV_NAME, PLATFORM_DEVID_AUTO, &codec_data,
 		sizeof(codec_data));
+	if (IS_ERR(pdev))
+		return PTR_ERR(pdev);
 
-	return PTR_ERR_OR_ZERO(dptx_aud->pdev);
+	dptx_aud->pdev = pdev;
+	return 0;
 }
 
 static void dptx_unregister_audio_device(void *data)

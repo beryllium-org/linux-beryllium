@@ -706,8 +706,7 @@ static int d350_terminate_all(struct dma_chan *chan)
 	writel_relaxed(0, dch->base + CH_LINKADDRHI);
 
 	if (dch->desc) {
-		if (dch->status != DMA_ERROR)
-			vchan_terminate_vdesc(&dch->desc->vd);
+		vchan_terminate_vdesc(&dch->desc->vd);
 		dch->desc = NULL;
 		dch->status = DMA_COMPLETE;
 	}
@@ -748,28 +747,31 @@ static enum dma_status d350_tx_status(struct dma_chan *chan, dma_cookie_t cookie
 		status = dch->status;
 		if (dch->desc && dch->desc->cyclic) {
 			/*
-			 * For cyclic DMA the position is read from the
-			 * hardware: CH_SRCADDR holds the address the
-			 * channel is currently working from. Counting
-			 * periods in the IRQ handler loses periods when
-			 * several completions latch between the flag
-			 * read and the acknowledge, which makes the
-			 * reported position lag real consumption and
-			 * starves the audio client.
+			 * Use the memory-side address in the same controller
+			 * address space as the command links. Fall back to the
+			 * IRQ-counted residue if no stable in-buffer address is
+			 * available, for example before the first command fetch.
 			 */
 			size_t total = dch->desc->num_periods * dch->desc->period_len;
-			u64 src = ((u64)readl_relaxed(dch->base + CH_SRCADDRHI) << 32) |
-				  readl_relaxed(dch->base + CH_SRCADDR);
+			u32 addr_reg = dch->desc->dir == DMA_MEM_TO_DEV ?
+				       CH_SRCADDR : CH_DESADDR;
+			u32 hi, lo, hi_new;
+			int retries = 3;
+			u64 addr;
 
-			if (src >= dch->desc->buf_addr &&
-			    src < dch->desc->buf_addr + total)
-				residue = total - (size_t)(src - dch->desc->buf_addr);
+			hi_new = readl_relaxed(dch->base + addr_reg + 4);
+			do {
+				hi = hi_new;
+				lo = readl_relaxed(dch->base + addr_reg);
+				hi_new = readl_relaxed(dch->base + addr_reg + 4);
+			} while (hi != hi_new && --retries);
+			addr = ((u64)hi << 32) | lo;
+
+			if (hi == hi_new && addr >= dch->desc->buf_addr &&
+			    addr - dch->desc->buf_addr < total)
+				residue = total - (size_t)(addr - dch->desc->buf_addr);
 			else
 				residue = dch->residue;
-
-			/* Cyclic is always in progress unless error */
-			if (status != DMA_ERROR)
-				status = DMA_IN_PROGRESS;
 		} else {
 			if (status == DMA_IN_PROGRESS || status == DMA_PAUSED)
 				dch->residue = d350_get_residue(dch);
@@ -883,22 +885,22 @@ static void d350_start_next(struct d350_chan *dch)
 	dch->status = DMA_IN_PROGRESS;
 	dch->cookie = dch->desc->vd.tx.cookie;
 
+	/* The active descriptor is owned by dch, not the issued list. */
+	list_del(&dch->desc->vd.node);
+
 	/* Handle cyclic transfers specially */
 	if (dch->desc->cyclic) {
-		/* Don't remove from list - we need it for callbacks */
 		d350_start_cyclic(dch);
 		return;
 	}
 
 	/* Handle scatter-gather transfers with command linking */
 	if (dch->desc->scatter_gather) {
-		/* Don't remove from list until complete */
 		d350_start_sg(dch);
 		return;
 	}
 
-	/* Simple transfer: remove from list and program directly */
-	list_del(&dch->desc->vd.node);
+	/* Simple transfer: program directly */
 	dch->residue = d350_desc_bytes(dch->desc);
 
 	hdr = dch->desc->command[0];
@@ -1316,7 +1318,8 @@ static struct dma_async_tx_descriptor *d350_prep_dma_cyclic(
 	desc->cyclic = true;
 	desc->num_periods = num_periods;
 	desc->period_len = period_len;
-	desc->buf_addr = buf_addr;
+	/* Store the same address view used by the command links. */
+	desc->buf_addr = d350_translate_addr(dmac, buf_addr);
 	desc->dir = dir;
 	desc->tsz = transize;
 
@@ -1607,8 +1610,9 @@ static int d350_probe(struct platform_device *pdev)
 				dev_dbg(dev, "Channel %d using shared IRQ %d\n",
 					i, dch->irq);
 			} else {
-				return dev_err_probe(dev, dch->irq,
-						     "Failed to get IRQ for channel %d\n", i);
+				ret = dev_err_probe(dev, dch->irq,
+						    "Failed to get IRQ for channel %d\n", i);
+				goto err_pm_put;
 			}
 		}
 
@@ -1674,9 +1678,11 @@ err_dma_unregister:
 	dma_async_device_unregister(&dmac->dma);
 
 err_pm_put:
-	clk_disable_unprepare(clk);
-	pm_runtime_put(dev);
+	/* Probe owns the clock reference; runtime PM must not drop it too. */
 	pm_runtime_disable(dev);
+	platform_set_drvdata(pdev, NULL);
+	clk_disable_unprepare(clk);
+	pm_runtime_put_noidle(dev);
 	return ret;
 }
 

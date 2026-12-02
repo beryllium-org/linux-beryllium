@@ -4,6 +4,7 @@
 #ifndef __TRILIN_DPTX_AUDIO_H__
 #define __TRILIN_DPTX_AUDIO_H__
 
+#include <linux/mutex.h>
 #include <sound/jack.h>
 #include <sound/hdmi-codec.h>
 
@@ -35,6 +36,8 @@
 
 struct dptx_audio {
 	struct platform_device *pdev;
+	/* Serialize callback execution with codec hook removal. */
+	struct mutex plugged_lock;
 	hdmi_codec_plugged_cb plugged_cb;
 	struct device *codec_dev;
 
