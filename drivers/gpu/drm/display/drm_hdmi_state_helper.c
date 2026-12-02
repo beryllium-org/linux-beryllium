@@ -321,7 +321,7 @@
 void __drm_atomic_helper_connector_hdmi_state_init(struct drm_connector *connector,
 						   struct drm_connector_state *new_conn_state)
 {
-	unsigned int max_bpc = connector->max_bpc;
+	unsigned int max_bpc = connector->hdmi.funcs ? connector->hdmi.funcs->max_bpc : 0;
 
 	new_conn_state->max_bpc = max_bpc;
 	new_conn_state->max_requested_bpc = max_bpc;
@@ -428,7 +428,8 @@ sink_supports_format_bpc(const struct drm_connector *connector,
 		return false;
 	}
 
-	if (!(connector->hdmi.supported_formats & BIT(format))) {
+	if (!connector->hdmi.funcs ||
+	    !(connector->hdmi.funcs->supported_formats & BIT(format))) {
 		drm_dbg_kms(dev, "%s format unsupported by the connector.\n",
 			    drm_hdmi_connector_get_output_format_name(format));
 		return false;
@@ -554,25 +555,61 @@ sink_supports_format_bpc(const struct drm_connector *connector,
 static enum drm_mode_status
 hdmi_clock_valid(const struct drm_connector *connector,
 		 const struct drm_display_mode *mode,
-		 unsigned long long clock)
+		 unsigned long long clock,
+		 unsigned int *frl_gbps_out)
 {
-	const struct drm_connector_hdmi_funcs *funcs = connector->hdmi.funcs;
 	const struct drm_display_info *info = &connector->display_info;
+	const struct drm_connector_hdmi *hdmi = &connector->hdmi;
+	const struct drm_connector_hdmi_funcs *funcs = hdmi->funcs;
+	enum drm_mode_status status;
+	int ret;
 
-	if (info->max_tmds_clock && clock > info->max_tmds_clock * 1000)
-		return MODE_CLOCK_HIGH;
+	if (clock > HDMI_2_0_TMDS_CHAR_RATE_MAX_HZ ||
+	    (hdmi->max_tmds_char_rate && clock > hdmi->max_tmds_char_rate) ||
+	    (info->max_tmds_clock && clock > info->max_tmds_clock * 1000)) {
+		unsigned int min_frl_gbps, max_frl_gbps, pref_frl_gbps = 0;
 
-	if (connector->hdmi.max_tmds_char_rate &&
-	    clock > connector->hdmi.max_tmds_char_rate)
-		return MODE_CLOCK_HIGH;
+		/* FRL supported by the Source & Sink? */
+		if (!drm_connector_hdmi_frl_supported(connector) ||
+		    !hdmi_is_valid_frl_config(info->hdmi.max_frl_rate_per_lane,
+					      info->hdmi.max_lanes))
+			return MODE_CLOCK_HIGH;
+
+		ret = hdmi_frl_bandwidth_range_from_clock(clock,
+				hdmi->min_frl_rate_per_lane * hdmi->min_frl_lanes,
+				hdmi->max_frl_rate_per_lane * hdmi->max_frl_lanes,
+				info->hdmi.max_frl_rate_per_lane * info->hdmi.max_lanes,
+				&min_frl_gbps, &max_frl_gbps);
+		if (ret)
+			return MODE_CLOCK_HIGH;
+
+		if (funcs && funcs->frl_rate_valid) {
+			status = funcs->frl_rate_valid(connector, mode, min_frl_gbps,
+						       max_frl_gbps, &pref_frl_gbps);
+			if (status != MODE_OK)
+				return status;
+		}
+
+		/*
+		 * Clamp driver's preferred rate to the range that was offered:
+		 * anything below cannot carry the mode, anything above exceeds
+		 * what the source or the sink supports.
+		 */
+		if (frl_gbps_out)
+			*frl_gbps_out = clamp(min_not_zero(pref_frl_gbps, max_frl_gbps),
+					      min_frl_gbps, max_frl_gbps);
+
+		return MODE_OK;
+	}
 
 	if (funcs && funcs->tmds_char_rate_valid) {
-		enum drm_mode_status status;
-
 		status = funcs->tmds_char_rate_valid(connector, mode, clock);
 		if (status != MODE_OK)
 			return status;
 	}
+
+	if (frl_gbps_out)
+		*frl_gbps_out = 0;
 
 	return MODE_OK;
 }
@@ -585,21 +622,32 @@ hdmi_compute_clock(const struct drm_connector *connector,
 {
 	enum drm_mode_status status;
 	unsigned long long clock;
+	unsigned int frl_rate_needed;
 
 	clock = drm_hdmi_compute_mode_clock(mode, bpc, fmt);
 	if (!clock)
 		return -EINVAL;
 
-	status = hdmi_clock_valid(connector, mode, clock);
+	status = hdmi_clock_valid(connector, mode, clock, &frl_rate_needed);
 	if (status != MODE_OK)
 		return -EINVAL;
 
 	conn_state->hdmi.tmds_char_rate = clock;
 
-	/* TODO: also check drm_display_info.hdmi.scdc.scrambling.low_rates */
-	conn_state->hdmi.scrambler_needed = (clock > HDMI_1_3_TMDS_CHAR_RATE_MAX_HZ);
+	if (!frl_rate_needed) {
+		/* TODO: also check drm_display_info.hdmi.scdc.scrambling.low_rates */
+		conn_state->hdmi.scrambler_needed = (clock > HDMI_1_3_TMDS_CHAR_RATE_MAX_HZ);
 
-	return 0;
+		conn_state->hdmi.frl_rate_per_lane = 0;
+		conn_state->hdmi.frl_lanes = 0;
+		return 0;
+	}
+
+	conn_state->hdmi.scrambler_needed = false;
+
+	return hdmi_frl_config_from_bandwidth(frl_rate_needed,
+					      &conn_state->hdmi.frl_rate_per_lane,
+					      &conn_state->hdmi.frl_lanes);
 }
 
 static bool
@@ -679,7 +727,7 @@ hdmi_compute_config(const struct drm_connector *connector,
 {
 	unsigned int max_bpc = clamp_t(unsigned int,
 				       conn_state->max_bpc,
-				       8, connector->max_bpc);
+				       8, connector->hdmi.funcs->max_bpc);
 	enum drm_output_color_format fmt;
 	int ret;
 
@@ -786,8 +834,8 @@ static int hdmi_generate_spd_infoframe(const struct drm_connector *connector,
 		return 0;
 
 	ret = hdmi_spd_infoframe_init(frame,
-				      connector->hdmi.vendor,
-				      connector->hdmi.product);
+				      connector->hdmi.funcs->vendor,
+				      connector->hdmi.funcs->product);
 	if (ret)
 		return ret;
 
@@ -812,7 +860,7 @@ static int hdmi_generate_hdr_infoframe(const struct drm_connector *connector,
 	if (!connector->hdmi.funcs->hdr_drm.write_infoframe)
 		return 0;
 
-	if (connector->max_bpc < 10)
+	if (connector->hdmi.funcs->max_bpc < 10)
 		return 0;
 
 	if (!conn_state->hdr_output_metadata)
@@ -970,7 +1018,7 @@ drm_hdmi_connector_mode_valid(struct drm_connector *connector,
 	if (!clock)
 		return MODE_ERROR;
 
-	return hdmi_clock_valid(connector, mode, clock);
+	return hdmi_clock_valid(connector, mode, clock, NULL);
 }
 EXPORT_SYMBOL(drm_hdmi_connector_mode_valid);
 
@@ -1440,21 +1488,6 @@ int drm_atomic_helper_connector_hdmi_hotplug(struct drm_connector *connector,
 	return drm_atomic_helper_connector_hdmi_update(connector, ctx, status);
 }
 EXPORT_SYMBOL(drm_atomic_helper_connector_hdmi_hotplug);
-
-/**
- * drm_atomic_helper_connector_hdmi_force - HDMI Connector implementation of the force callback
- * @connector: A pointer to the HDMI connector
- *
- * This function implements the .force() callback for the HDMI connectors. It
- * can either be used directly as the callback or should be called from within
- * the .force() callback implementation to maintain the HDMI-specific
- * connector's data.
- */
-void drm_atomic_helper_connector_hdmi_force(struct drm_connector *connector)
-{
-	drm_atomic_helper_connector_hdmi_update(connector, NULL, connector->status);
-}
-EXPORT_SYMBOL(drm_atomic_helper_connector_hdmi_force);
 
 /**
  * drm_atomic_helper_connector_hdmi_force_ctx - HDMI Connector implementation
