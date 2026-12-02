@@ -169,19 +169,17 @@ static void linlondp_plane_destroy(struct drm_plane *plane)
 	kfree(to_kplane(plane));
 }
 
-static void linlondp_plane_reset(struct drm_plane *plane)
+static struct drm_plane_state *
+linlondp_plane_atomic_create_state(struct drm_plane *plane)
 {
 	struct linlondp_plane_state *state;
 
-	if (plane->state)
-		__drm_atomic_helper_plane_destroy_state(plane->state);
-
-	kfree(plane->state);
-	plane->state = NULL;
-
 	state = kzalloc(sizeof(*state), GFP_KERNEL);
-	if (state)
-		__drm_atomic_helper_plane_reset(plane, &state->base);
+	if (!state)
+		return ERR_PTR(-ENOMEM);
+
+	__drm_atomic_helper_plane_state_init(&state->base, plane);
+	return &state->base;
 }
 
 static inline struct drm_property_blob *
@@ -355,7 +353,7 @@ static const struct drm_plane_funcs linlondp_plane_funcs = {
 	.update_plane = drm_atomic_helper_update_plane,
 	.disable_plane = drm_atomic_helper_disable_plane,
 	.destroy = linlondp_plane_destroy,
-	.reset = linlondp_plane_reset,
+	.atomic_create_state = linlondp_plane_atomic_create_state,
 	.atomic_duplicate_state = linlondp_plane_atomic_duplicate_state,
 	.atomic_destroy_state = linlondp_plane_atomic_destroy_state,
 	.atomic_get_property = linlondp_plane_atomic_get_property,

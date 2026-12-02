@@ -785,21 +785,17 @@ static const struct drm_crtc_helper_funcs linlondp_crtc_helper_funcs = {
 	.mode_fixup = linlondp_crtc_mode_fixup,
 };
 
-static void linlondp_crtc_reset(struct drm_crtc *crtc)
+static struct drm_crtc_state *
+linlondp_crtc_atomic_create_state(struct drm_crtc *crtc)
 {
 	struct linlondp_crtc_state *state;
 
-	if (crtc->state)
-		__drm_atomic_helper_crtc_destroy_state(crtc->state);
-
-	kfree(to_kcrtc_st(crtc->state));
-	crtc->state = NULL;
-
 	state = kzalloc(sizeof(*state), GFP_KERNEL);
-	if (state) {
-		state->en_protected_mode = false;
-		__drm_atomic_helper_crtc_reset(crtc, &state->base);
-	}
+	if (!state)
+		return ERR_PTR(-ENOMEM);
+
+	__drm_atomic_helper_crtc_state_init(&state->base, crtc);
+	return &state->base;
 }
 
 static struct drm_crtc_state *
@@ -933,7 +929,7 @@ static const struct drm_crtc_funcs linlondp_crtc_funcs = {
 	.destroy = linlondp_crtc_destroy,
 	.set_config = drm_atomic_helper_set_config,
 	.page_flip = drm_atomic_helper_page_flip,
-	.reset = linlondp_crtc_reset,
+	.atomic_create_state = linlondp_crtc_atomic_create_state,
 	.atomic_duplicate_state = linlondp_crtc_atomic_duplicate_state,
 	.atomic_destroy_state = linlondp_crtc_atomic_destroy_state,
 	.enable_vblank = linlondp_crtc_vblank_enable,
