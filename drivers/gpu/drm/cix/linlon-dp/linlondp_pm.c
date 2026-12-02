@@ -11,11 +11,11 @@
 #include <linux/i2c.h>
 #include <linux/slab.h>
 
+#include <drm/clients/drm_fbdev_helper.h>
 #include <drm/drm_atomic.h>
 #include <drm/drm_connector.h>
 #include <drm/drm_device.h>
 #include <drm/drm_edid.h>
-#include <drm/drm_fb_helper.h>
 #include <drm/drm_modeset_helper.h>
 #include <drm/drm_probe_helper.h>
 
@@ -202,7 +202,9 @@ void linlondp_pm_discard_and_hotplug(struct device *dev,
 	drm_mode_config_reset(drm);
 	mutex_unlock(&drm->mode_config.mutex);
 
+#ifdef CONFIG_DRM_FBDEV_EMULATION
 	drm_fb_helper_set_suspend_unlocked(drm->fb_helper, 0);
+#endif
 	if (drm->mode_config.poll_enabled)
 		drm_kms_helper_poll_enable(drm);
 	drm_kms_helper_hotplug_event(drm);

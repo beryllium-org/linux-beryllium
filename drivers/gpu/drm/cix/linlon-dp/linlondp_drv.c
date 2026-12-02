@@ -12,7 +12,6 @@
 #include <linux/component.h>
 #include <linux/pm_runtime.h>
 #include <linux/aperture.h>
-#include <drm/drm_fb_helper.h>
 #include <drm/drm_module.h>
 #include <drm/drm_of.h>
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 11, 0)

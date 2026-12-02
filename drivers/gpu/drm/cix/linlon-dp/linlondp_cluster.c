@@ -47,7 +47,6 @@
 
 #include <drm/drm_atomic.h>
 #include <drm/drm_connector.h>
-#include <drm/drm_fb_helper.h>
 #if LINUX_VERSION_CODE < KERNEL_VERSION(6, 11, 0)
 #include <drm/drm_fbdev_generic.h>
 #elif LINUX_VERSION_CODE < KERNEL_VERSION(6, 13, 0)
