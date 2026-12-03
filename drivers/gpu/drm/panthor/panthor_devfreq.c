@@ -219,10 +219,15 @@ static int panthor_devfreq_scmi_init(struct panthor_device *ptdev,
 		return 0;
 
 	opp_dev = dev_pm_domain_attach_by_name(dev, "perf");
-	if (IS_ERR(opp_dev))
-		return PTR_ERR(opp_dev);
+	if (IS_ERR(opp_dev)) {
+		ret = PTR_ERR(opp_dev);
+		/* SCMI DVFS is optional; fall back if its provider never appears. */
+		if (ret == -ETIMEDOUT)
+			return 0;
+		return ret;
+	}
 	if (!opp_dev)
-		return -ENODEV;
+		return 0;
 
 	pdevfreq->perf_link =
 		device_link_add(dev, opp_dev,
