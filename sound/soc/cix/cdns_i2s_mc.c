@@ -13,6 +13,7 @@
 #include <linux/reset.h>
 #include <linux/version.h>
 #include <sound/dmaengine_pcm.h>
+#include <sound/hdmi-codec.h>
 #include <sound/pcm_params.h>
 
 /* Special Function Registers */
@@ -152,6 +153,12 @@ struct cdns_i2s_mc_stats {
 	u32 rdata_overr;
 };
 
+enum cdns_i2s_mc_tx_state {
+	CDNS_TX_OFF,
+	CDNS_TX_RUNNING,
+	CDNS_TX_IDLE,	/* Clocking DPTX with one extra runtime PM reference */
+};
+
 struct cdns_i2s_mc_priv {
 	struct device *dev;
 	struct regmap *regmap;
@@ -168,6 +175,10 @@ struct cdns_i2s_mc_priv {
 
 	const struct cdns_i2s_mc_devtype_data *devtype_data;
 	struct cdns_i2s_mc_stats stats;
+	enum cdns_i2s_mc_tx_state tx_state;
+	u32 tx_rate;
+	u32 tx_channels;
+	u32 tx_width;
 
 	/* i2s id index */
 	int idx;
@@ -218,12 +229,30 @@ static void cdns_i2s_mc_adjust_pin_config(u8 pin_out, u8 *pin_mask, u32 slots)
 	}
 }
 
-static void cdns_i2s_mc_tx_config(struct cdns_i2s_mc_priv *i2s_mc_priv, bool on)
+static void cdns_i2s_mc_tx_config(struct cdns_i2s_mc_priv *i2s_mc_priv,
+				  enum cdns_i2s_mc_tx_state state)
 {
+	enum cdns_i2s_mc_tx_state old = i2s_mc_priv->tx_state;
 	u32 irq_mask = 0, clk_mask = 0, i2s_mask = 0;
+
+	if (state == CDNS_TX_IDLE && old != CDNS_TX_RUNNING)
+		return;
 
 	irq_mask |= FIELD_PREP(I2S_CID_CTRL_I2S_MASK,
 			       i2s_mc_priv->pin_tx_mask_adjust);
+
+	/*
+	 * DPTX consumes I2S between streams. Stopping its input makes the
+	 * sink mute the beginning of the next stream while it locks again.
+	 * ASoC holds the device active throughout the trigger callback, so
+	 * transferring the extra reference must not resume or suspend it.
+	 */
+	if (state == CDNS_TX_IDLE) {
+		pm_runtime_get_noresume(i2s_mc_priv->dev);
+		regmap_update_bits(i2s_mc_priv->regmap, I2S_CID_CTRL, irq_mask, 0);
+		i2s_mc_priv->tx_state = state;
+		return;
+	}
 
 	clk_mask |= FIELD_PREP(I2S_CID_CTRL_I2S_STROBE,
 			       i2s_mc_priv->pin_tx_mask_adjust) |
@@ -231,9 +260,11 @@ static void cdns_i2s_mc_tx_config(struct cdns_i2s_mc_priv *i2s_mc_priv, bool on)
 
 	i2s_mask |= FIELD_PREP(I2S_CTRL_I2S_EN, i2s_mc_priv->pin_tx_mask_adjust);
 
-	if (on) {
+	if (state == CDNS_TX_RUNNING) {
 		/* Transmitter data underrun interrupt unmask */
 		regmap_update_bits(i2s_mc_priv->regmap, I2S_CID_CTRL, irq_mask, irq_mask);
+		if (old == CDNS_TX_IDLE)
+			goto done;
 
 		/* Transmitter clock enable */
 		regmap_update_bits(i2s_mc_priv->regmap, I2S_CID_CTRL, clk_mask, 0);
@@ -253,6 +284,11 @@ static void cdns_i2s_mc_tx_config(struct cdns_i2s_mc_priv *i2s_mc_priv, bool on)
 
 		regmap_update_bits(i2s_mc_priv->regmap, I2S_CID_CTRL, irq_mask, 0);
 	}
+
+done:
+	i2s_mc_priv->tx_state = state;
+	if (old == CDNS_TX_IDLE)
+		pm_runtime_put_noidle(i2s_mc_priv->dev);
 }
 
 static void cdns_i2s_mc_rx_config(struct cdns_i2s_mc_priv *i2s_mc_priv, bool on)
@@ -512,6 +548,8 @@ static int cdns_i2s_mc_prepare(struct snd_pcm_substream *substream,
 	 * 2) before dma ready to receive trigger
 	 */
 	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
+		u32 poll;
+
 		/* Transmitter clock enable */
 		regmap_update_bits(i2s_mc_priv->regmap, I2S_CID_CTRL,
 				   I2S_CID_CTRL_STROBE_TS, 0);
@@ -525,12 +563,14 @@ static int cdns_i2s_mc_prepare(struct snd_pcm_substream *substream,
 		 * volatible, would not read from hardware any longer. If not, it would
 		 * clear tx fifo every time when write this register.
 		 */
-		ctrl &= ~I2S_CTRL_TFIFO_RST;
-		regmap_update_bits(i2s_mc_priv->regmap, I2S_CTRL,
-				   I2S_CTRL_TFIFO_RST, ctrl);
-		ctrl |= I2S_CTRL_TFIFO_RST;
-		regmap_update_bits(i2s_mc_priv->regmap, I2S_CTRL,
-				   I2S_CTRL_TFIFO_RST, ctrl);
+		if (i2s_mc_priv->tx_state != CDNS_TX_IDLE ||
+		    regmap_read(i2s_mc_priv->regmap, I2S_POLL_STAT, &poll) ||
+		    !(poll & I2S_POLL_STAT_TX_EMPTY)) {
+			regmap_update_bits(i2s_mc_priv->regmap, I2S_CTRL,
+					   I2S_CTRL_TFIFO_RST, 0);
+			regmap_update_bits(i2s_mc_priv->regmap, I2S_CTRL,
+					   I2S_CTRL_TFIFO_RST, I2S_CTRL_TFIFO_RST);
+		}
 
 		/* Transmitter FIFO threshold set */
 		fifo |= FIELD_PREP(I2S_TFIFO_CTRL_TAEMPTY_THRESHOLD,
@@ -592,6 +632,16 @@ static int cdns_i2s_mc_hw_params(struct snd_pcm_substream *substream,
 	int ret;
 
 	rate = params_rate(params);
+	slots = params_channels(params);
+	resolution = params_width(params);
+
+	/* Stop with the old pin mask before changing lanes or clocks. */
+	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK &&
+	    i2s_mc_priv->tx_state == CDNS_TX_IDLE &&
+	    (rate != i2s_mc_priv->tx_rate || slots != i2s_mc_priv->tx_channels ||
+	     resolution != i2s_mc_priv->tx_width))
+		cdns_i2s_mc_tx_config(i2s_mc_priv, CDNS_TX_OFF);
+
 	slot_width = i2s_mc_priv->devtype_data->data_width;
 	dev_dbg(dev, "rate = %d, slot_width = %d\n", rate, slot_width);
 
@@ -637,8 +687,6 @@ static int cdns_i2s_mc_hw_params(struct snd_pcm_substream *substream,
 		}
 	}
 
-	slots = params_channels(params);
-	resolution = params_width(params);
 	dev_dbg(dev, "slots = %d, resolution = %d\n", slots, resolution);
 
 	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
@@ -653,6 +701,10 @@ static int cdns_i2s_mc_hw_params(struct snd_pcm_substream *substream,
 			cdns_i2s_mc_adjust_pin_config(i2s_mc_priv->pin_out_num,
 						      &i2s_mc_priv->pin_tx_mask_adjust, slots);
 		}
+
+		i2s_mc_priv->tx_rate = rate;
+		i2s_mc_priv->tx_channels = slots;
+		i2s_mc_priv->tx_width = resolution;
 
 		regmap_update_bits(i2s_mc_priv->regmap, I2S_SRR, I2S_SRR_TSAMPLE_RATE,
 				   FIELD_PREP(I2S_SRR_TSAMPLE_RATE, sample_rate));
@@ -684,23 +736,29 @@ static int cdns_i2s_mc_trigger(struct snd_pcm_substream *substream,
 			       int cmd, struct snd_soc_dai *cpu_dai)
 {
 	struct cdns_i2s_mc_priv *i2s_mc_priv = snd_soc_dai_get_drvdata(cpu_dai);
+	struct snd_soc_pcm_runtime *rtd = snd_soc_substream_to_rtd(substream);
 
 	switch (cmd) {
 	case SNDRV_PCM_TRIGGER_START:
 	case SNDRV_PCM_TRIGGER_RESUME:
 	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
 		if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
-			cdns_i2s_mc_tx_config(i2s_mc_priv, true);
+			cdns_i2s_mc_tx_config(i2s_mc_priv, CDNS_TX_RUNNING);
 		else
 			cdns_i2s_mc_rx_config(i2s_mc_priv, true);
 		break;
 	case SNDRV_PCM_TRIGGER_STOP:
 	case SNDRV_PCM_TRIGGER_SUSPEND:
 	case SNDRV_PCM_TRIGGER_PAUSE_PUSH:
-		if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
-			cdns_i2s_mc_tx_config(i2s_mc_priv, false);
-		else
+		if (substream->stream != SNDRV_PCM_STREAM_PLAYBACK) {
 			cdns_i2s_mc_rx_config(i2s_mc_priv, false);
+		} else if (cmd == SNDRV_PCM_TRIGGER_STOP && rtd->dai_link->num_codecs == 1 &&
+			   strstarts(dev_name(snd_soc_rtd_to_codec(rtd, 0)->dev),
+				     HDMI_CODEC_DRV_NAME)) {
+			cdns_i2s_mc_tx_config(i2s_mc_priv, CDNS_TX_IDLE);
+		} else {
+			cdns_i2s_mc_tx_config(i2s_mc_priv, CDNS_TX_OFF);
+		}
 		break;
 	default:
 		return -EINVAL;
@@ -739,8 +797,21 @@ static int cdns_i2s_mc_dai_probe(struct snd_soc_dai *cpu_dai)
 	return 0;
 }
 
+static int cdns_i2s_mc_dai_remove(struct snd_soc_dai *cpu_dai)
+{
+	struct cdns_i2s_mc_priv *priv = snd_soc_dai_get_drvdata(cpu_dai);
+
+	if (cpu_dai->driver->id == I2S_MC_AIF1 && priv->tx_state == CDNS_TX_IDLE) {
+		cdns_i2s_mc_tx_config(priv, CDNS_TX_OFF);
+		pm_request_idle(priv->dev);
+	}
+
+	return 0;
+}
+
 static const struct snd_soc_dai_ops cdns_i2s_mc_dai_ops = {
 	.probe = cdns_i2s_mc_dai_probe,
+	.remove = cdns_i2s_mc_dai_remove,
 	.set_fmt = cdns_i2s_mc_set_fmt,
 
 	.hw_params = cdns_i2s_mc_hw_params,
@@ -794,7 +865,6 @@ static const struct reg_default cdns_i2s_mc_reg_defaults[] = {
 	{I2S_TFIFO_CTRL, 0x000f0000},
 	{I2S_RFIFO_CTRL, 0x000f0000},
 	{I2S_DEV_CONF, 0x00000208},
-	{I2S_POLL_STAT, 0x00000003},
 };
 
 static bool cdns_i2s_mc_readable_reg(struct device *dev, unsigned int reg)
@@ -835,6 +905,7 @@ static bool cdns_i2s_mc_writeable_reg(struct device *dev, unsigned int reg)
 static bool cdns_i2s_mc_volatile_reg(struct device *dev, unsigned int reg)
 {
 	switch (reg) {
+	case I2S_POLL_STAT:
 	case I2S_INTR_STAT:
 	case I2S_TFIFO_STAT:
 	case I2S_RFIFO_STAT:
@@ -1110,6 +1181,10 @@ static void cdns_i2s_mc_remove(struct platform_device *pdev)
 static int __maybe_unused cdns_i2s_mc_runtime_suspend(struct device *dev)
 {
 	struct cdns_i2s_mc_priv *i2s_mc_priv = dev_get_drvdata(dev);
+
+	/* Forced suspend can reach here after the playback PCM has closed. */
+	if (i2s_mc_priv->tx_state == CDNS_TX_IDLE)
+		cdns_i2s_mc_tx_config(i2s_mc_priv, CDNS_TX_OFF);
 
 	regcache_cache_only(i2s_mc_priv->regmap, true);
 	disable_irq(i2s_mc_priv->irq);
