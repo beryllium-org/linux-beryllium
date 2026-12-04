@@ -172,6 +172,7 @@ struct cdns_i2s_mc_priv {
 	struct cdns_i2s_mc_stats stats;
 	atomic64_t onset_first_underrun_ns;
 	u32 onset_underrun_base;
+	bool tx_pm_held;
 
 	/* i2s id index */
 	int idx;
@@ -294,6 +295,23 @@ static void cdns_i2s_mc_rx_config(struct cdns_i2s_mc_priv *i2s_mc_priv, bool on)
 
 		regmap_update_bits(i2s_mc_priv->regmap, I2S_CID_CTRL, irq_mask, 0);
 	}
+}
+
+/*
+ * Keep the transmitter alive across PCM close: leave I2S_EN, the
+ * transmitter clock strobe and the sync unit running with only the
+ * underrun interrupt masked. The DPTX audio block consumes the I2S
+ * stream continuously, so starving its input at close makes it emit
+ * idle-fill packets at an internal un-clocked rate; the rate regime
+ * change at the next stream start makes the sink re-lock its audio
+ * PLL and mute for ~1s, losing the start of playback.
+ */
+static void cdns_i2s_mc_tx_keep_running(struct cdns_i2s_mc_priv *i2s_mc_priv)
+{
+	u32 irq_mask = FIELD_PREP(I2S_CID_CTRL_I2S_MASK,
+				  i2s_mc_priv->pin_tx_mask_adjust);
+
+	regmap_update_bits(i2s_mc_priv->regmap, I2S_CID_CTRL, irq_mask, 0);
 }
 
 static irqreturn_t cdns_i2s_mc_isr(int irq, void *devid)
@@ -712,6 +730,23 @@ static int cdns_i2s_mc_trigger(struct snd_pcm_substream *substream,
 	case SNDRV_PCM_TRIGGER_RESUME:
 	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
 		if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
+			if (i2s_mc_priv->tx_pm_held) {
+				/*
+				 * Reopen with the transmitter still live
+				 * from the previous stream: no resync, no
+				 * re-enable, just re-arm the underrun
+				 * interrupt and drop the runtime-PM hold.
+				 */
+				i2s_mc_priv->tx_pm_held = false;
+				pm_runtime_put_sync(i2s_mc_priv->dev);
+				i2s_mc_priv->onset_underrun_base =
+					READ_ONCE(i2s_mc_priv->stats.tdata_underr);
+				atomic64_set(&i2s_mc_priv->onset_first_underrun_ns, 0);
+				cdns_i2s_mc_tx_keep_running(i2s_mc_priv);
+				dev_dbg(i2s_mc_priv->dev, "sky1-onset: TX kept running, reopen ns=%llu\n",
+					ktime_get_ns());
+				break;
+			}
 			i2s_mc_priv->onset_underrun_base =
 				READ_ONCE(i2s_mc_priv->stats.tdata_underr);
 			atomic64_set(&i2s_mc_priv->onset_first_underrun_ns, 0);
@@ -727,11 +762,31 @@ static int cdns_i2s_mc_trigger(struct snd_pcm_substream *substream,
 	case SNDRV_PCM_TRIGGER_SUSPEND:
 	case SNDRV_PCM_TRIGGER_PAUSE_PUSH:
 		if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
-			cdns_i2s_mc_tx_config(i2s_mc_priv, false);
-			dev_dbg(i2s_mc_priv->dev, "sky1-onset: TX disable cmd=%d ns=%llu underruns=%u first_underrun_ns=%lld\n",
-				cmd, ktime_get_ns(), READ_ONCE(i2s_mc_priv->stats.tdata_underr) -
-				i2s_mc_priv->onset_underrun_base,
-				atomic64_read(&i2s_mc_priv->onset_first_underrun_ns));
+			if (cmd == SNDRV_PCM_TRIGGER_STOP) {
+				/*
+				 * Hold a runtime-PM reference across the close
+				 * so the transmitter (and its clocks) stay up
+				 * until the next open; released on the next
+				 * START. Plain STOP only - suspend/pause still
+				 * disable the transmitter.
+				 */
+				i2s_mc_priv->tx_pm_held = true;
+				pm_runtime_get_noresume(i2s_mc_priv->dev);
+				pm_runtime_barrier(i2s_mc_priv->dev);
+				cdns_i2s_mc_tx_keep_running(i2s_mc_priv);
+				dev_dbg(i2s_mc_priv->dev, "sky1-onset: TX kept running cmd=%d ns=%llu underruns=%u first_underrun_ns=%lld\n",
+					cmd, ktime_get_ns(),
+					READ_ONCE(i2s_mc_priv->stats.tdata_underr) -
+					i2s_mc_priv->onset_underrun_base,
+					atomic64_read(&i2s_mc_priv->onset_first_underrun_ns));
+			} else {
+				cdns_i2s_mc_tx_config(i2s_mc_priv, false);
+				dev_dbg(i2s_mc_priv->dev, "sky1-onset: TX disable cmd=%d ns=%llu underruns=%u first_underrun_ns=%lld\n",
+					cmd, ktime_get_ns(),
+					READ_ONCE(i2s_mc_priv->stats.tdata_underr) -
+					i2s_mc_priv->onset_underrun_base,
+					atomic64_read(&i2s_mc_priv->onset_first_underrun_ns));
+			}
 		} else {
 			cdns_i2s_mc_rx_config(i2s_mc_priv, false);
 		}
