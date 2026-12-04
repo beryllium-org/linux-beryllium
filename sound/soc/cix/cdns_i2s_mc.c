@@ -2,8 +2,10 @@
 // Copyright 2024 Cix Technology Group Co., Ltd.
 
 #include <linux/acpi.h>
+#include <linux/atomic.h>
 #include <linux/clk.h>
 #include <linux/delay.h>
+#include <linux/ktime.h>
 #include <linux/module.h>
 #include <linux/of_device.h>
 #include <linux/pm_runtime.h>
@@ -168,6 +170,8 @@ struct cdns_i2s_mc_priv {
 
 	const struct cdns_i2s_mc_devtype_data *devtype_data;
 	struct cdns_i2s_mc_stats stats;
+	atomic64_t onset_first_underrun_ns;
+	u32 onset_underrun_base;
 
 	/* i2s id index */
 	int idx;
@@ -311,6 +315,9 @@ static irqreturn_t cdns_i2s_mc_isr(int irq, void *devid)
 	/* Transmitter status */
 	if (stat & I2S_INTR_STAT_TDATA_UNDERR) {
 		i2s_mc_priv->stats.tdata_underr++;
+		if (!atomic64_read(&i2s_mc_priv->onset_first_underrun_ns))
+			atomic64_cmpxchg(&i2s_mc_priv->onset_first_underrun_ns, 0,
+					 ktime_get_ns());
 		dev_dbg(dev, "isr: tx data underrun\n");
 	}
 
@@ -539,6 +546,8 @@ static int cdns_i2s_mc_prepare(struct snd_pcm_substream *substream,
 				   i2s_mc_priv->devtype_data->tfifo_afull_threshold);
 		regmap_update_bits(i2s_mc_priv->regmap, I2S_TFIFO_CTRL,
 				   I2S_TFIFO_CTRL_TAEMPTY_THRESHOLD | I2S_TFIFO_CTRL_TAFULL_THRESHOLD, fifo);
+		dev_dbg(i2s_mc_priv->dev, "sky1-onset: TX FIFO prepared ns=%llu\n",
+			ktime_get_ns());
 	} else {
 		/* Receiver clock enable */
 		regmap_update_bits(i2s_mc_priv->regmap, I2S_CID_CTRL,
@@ -684,23 +693,36 @@ static int cdns_i2s_mc_trigger(struct snd_pcm_substream *substream,
 			       int cmd, struct snd_soc_dai *cpu_dai)
 {
 	struct cdns_i2s_mc_priv *i2s_mc_priv = snd_soc_dai_get_drvdata(cpu_dai);
+	u64 start_ns;
 
 	switch (cmd) {
 	case SNDRV_PCM_TRIGGER_START:
 	case SNDRV_PCM_TRIGGER_RESUME:
 	case SNDRV_PCM_TRIGGER_PAUSE_RELEASE:
-		if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
+		if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
+			i2s_mc_priv->onset_underrun_base =
+				READ_ONCE(i2s_mc_priv->stats.tdata_underr);
+			atomic64_set(&i2s_mc_priv->onset_first_underrun_ns, 0);
+			start_ns = ktime_get_ns();
 			cdns_i2s_mc_tx_config(i2s_mc_priv, true);
-		else
+			dev_dbg(i2s_mc_priv->dev, "sky1-onset: TX enable cmd=%d begin_ns=%llu end_ns=%llu\n",
+				cmd, start_ns, ktime_get_ns());
+		} else {
 			cdns_i2s_mc_rx_config(i2s_mc_priv, true);
+		}
 		break;
 	case SNDRV_PCM_TRIGGER_STOP:
 	case SNDRV_PCM_TRIGGER_SUSPEND:
 	case SNDRV_PCM_TRIGGER_PAUSE_PUSH:
-		if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
+		if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
 			cdns_i2s_mc_tx_config(i2s_mc_priv, false);
-		else
+			dev_dbg(i2s_mc_priv->dev, "sky1-onset: TX disable cmd=%d ns=%llu underruns=%u first_underrun_ns=%lld\n",
+				cmd, ktime_get_ns(), READ_ONCE(i2s_mc_priv->stats.tdata_underr) -
+				i2s_mc_priv->onset_underrun_base,
+				atomic64_read(&i2s_mc_priv->onset_first_underrun_ns));
+		} else {
 			cdns_i2s_mc_rx_config(i2s_mc_priv, false);
+		}
 		break;
 	default:
 		return -EINVAL;

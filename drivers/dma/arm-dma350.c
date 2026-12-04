@@ -228,6 +228,8 @@ struct d350_desc {
 	size_t num_periods;
 	size_t period_len;
 	dma_addr_t buf_addr;
+	u64 onset_start_ns;
+	u64 onset_first_done_ns;
 
 	/* Scatter-gather state */
 	unsigned int sg_len;
@@ -706,6 +708,11 @@ static int d350_terminate_all(struct dma_chan *chan)
 	writel_relaxed(0, dch->base + CH_LINKADDRHI);
 
 	if (dch->desc) {
+		if (dch->desc->cyclic && dch->desc->dir == DMA_MEM_TO_DEV)
+			dev_dbg(chan->device->dev,
+				"sky1-onset: DMA ch=%d req=%u period_bytes=%zu start_ns=%llu first_done_ns=%llu\n",
+				chan->chan_id, dch->req_line, dch->desc->period_len,
+				dch->desc->onset_start_ns, dch->desc->onset_first_done_ns);
 		vchan_terminate_vdesc(&dch->desc->vd);
 		dch->desc = NULL;
 		dch->status = DMA_COMPLETE;
@@ -784,6 +791,8 @@ static void d350_start_cyclic(struct d350_chan *dch)
 
 	/* Calculate initial residue as full buffer */
 	dch->residue = dch->desc->num_periods * dch->desc->period_len;
+	dch->desc->onset_start_ns = ktime_get_ns();
+	dch->desc->onset_first_done_ns = 0;
 
 	/* Clear channel state */
 	writel_relaxed(CH_CMD_CLEAR, dch->base + CH_CMD);
@@ -992,6 +1001,9 @@ static irqreturn_t d350_irq(int irq, void *data)
 				static ktime_t last_irq;
 				ktime_t now = ktime_get();
 				s64 delta_us = ktime_to_us(ktime_sub(now, last_irq));
+
+				if (!dch->desc->onset_first_done_ns)
+					dch->desc->onset_first_done_ns = ktime_to_ns(now);
 
 				if (delta_us > 1000) /* Only log if > 1ms gap */
 					pr_debug("dma350: period %zu, delta %lld us\n",
