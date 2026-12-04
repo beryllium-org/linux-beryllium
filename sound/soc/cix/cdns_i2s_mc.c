@@ -519,6 +519,8 @@ static int cdns_i2s_mc_prepare(struct snd_pcm_substream *substream,
 	 * 2) before dma ready to receive trigger
 	 */
 	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK) {
+		u32 poll;
+
 		/* Transmitter clock enable */
 		regmap_update_bits(i2s_mc_priv->regmap, I2S_CID_CTRL,
 				   I2S_CID_CTRL_STROBE_TS, 0);
@@ -532,12 +534,22 @@ static int cdns_i2s_mc_prepare(struct snd_pcm_substream *substream,
 		 * volatible, would not read from hardware any longer. If not, it would
 		 * clear tx fifo every time when write this register.
 		 */
-		ctrl &= ~I2S_CTRL_TFIFO_RST;
-		regmap_update_bits(i2s_mc_priv->regmap, I2S_CTRL,
-				   I2S_CTRL_TFIFO_RST, ctrl);
-		ctrl |= I2S_CTRL_TFIFO_RST;
-		regmap_update_bits(i2s_mc_priv->regmap, I2S_CTRL,
-				   I2S_CTRL_TFIFO_RST, ctrl);
+		/*
+		 * Skip the FIFO reset when the FIFO is already empty: on a
+		 * stream reopen the DPTX audio block is still live and
+		 * consuming, and resetting the TX FIFO punches a hole in
+		 * the sample stream, which makes the sink re-lock its audio
+		 * PLL (~1s of muted audio after every PCM open).
+		 */
+		regmap_read(i2s_mc_priv->regmap, I2S_POLL_STAT, &poll);
+		if (!(poll & I2S_POLL_STAT_TX_EMPTY)) {
+			ctrl &= ~I2S_CTRL_TFIFO_RST;
+			regmap_update_bits(i2s_mc_priv->regmap, I2S_CTRL,
+					   I2S_CTRL_TFIFO_RST, ctrl);
+			ctrl |= I2S_CTRL_TFIFO_RST;
+			regmap_update_bits(i2s_mc_priv->regmap, I2S_CTRL,
+					   I2S_CTRL_TFIFO_RST, ctrl);
+		}
 
 		/* Transmitter FIFO threshold set */
 		fifo |= FIELD_PREP(I2S_TFIFO_CTRL_TAEMPTY_THRESHOLD,
