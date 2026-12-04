@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0
 /* Copyright 2024 Cix Technology Group Co., Ltd. */
 #include <linux/kernel.h>
+#include <linux/ktime.h>
 #include <linux/version.h>
 #include <drm/drm_eld.h>
 #include "trilin_dptx_reg.h"
@@ -74,6 +75,14 @@ static void dptx_audio_setup(struct trilin_dp *dp, int source, int freq,
 	/* copyright*/
 	trilin_dp_write(dp, TRILIN_DPTX_SEC0_CS_COPYRIGHT + offset,
 			DPTX_CS_COPYRIGHT);
+	dev_dbg(dp->dev,
+		"sky1-onset: DPTX audio programmed ns=%llu enable=0x%x input=0x%x fifo_ready=0x%x overflow=0x%x packets=0x%x clock_mode=0x%x\n",
+		ktime_get_ns(), trilin_dp_read(dp, TRILIN_DPTX_SEC0_AUDIO_ENABLE + offset),
+		trilin_dp_read(dp, TRILIN_DPTX_SEC0_INPUT_SELECT + offset),
+		trilin_dp_read(dp, TRILIN_DPTX_SEC0_AUDIO_FIFO_READY + offset),
+		trilin_dp_read(dp, TRILIN_DPTX_SEC0_AUDIO_FIFO_OVERFLOW + offset),
+		trilin_dp_read(dp, TRILIN_DPTX_SEC0_PACKET_COUNT + offset),
+		trilin_dp_read(dp, TRILIN_DPTX_SEC0_AUDIO_CLOCK_MODE + offset));
 	trilin_dp_write(dp, TRILIN_DPTX_SEC0_TIMESTAMP_INTERVAL,
 			DPTX_CS_TIMESTAMP_INTERVAL);
 	trilin_dp_write(dp, TRILIN_DPTX_SEC0_AUDIO_CHANNEL_MAP + offset,
@@ -91,6 +100,11 @@ static int dptx_audio_startup(struct device *dev, void *data)
 	if (!trilin_dp_plugged_status(dp))
 		return 0;
 
+	dev_dbg(dev, "sky1-onset: DPTX startup ns=%llu enable=0x%x fifo_ready=0x%x overflow=0x%x packets=0x%x\n",
+		ktime_get_ns(), trilin_dp_read(dp, TRILIN_DPTX_SEC0_AUDIO_ENABLE),
+		trilin_dp_read(dp, TRILIN_DPTX_SEC0_AUDIO_FIFO_READY),
+		trilin_dp_read(dp, TRILIN_DPTX_SEC0_AUDIO_FIFO_OVERFLOW),
+		trilin_dp_read(dp, TRILIN_DPTX_SEC0_PACKET_COUNT));
 	trilin_dp_write(dp, TRILIN_DPTX_SEC0_AUDIO_ENABLE, 1);
 
 	dp_audio->running = true;
@@ -107,6 +121,11 @@ static void dptx_audio_shutdown(struct device *dev, void *data)
 		return;
 
 	dp_audio->running = false;
+	dev_dbg(dev, "sky1-onset: DPTX shutdown ns=%llu enable=0x%x fifo_ready=0x%x overflow=0x%x packets=0x%x\n",
+		ktime_get_ns(), trilin_dp_read(dp, TRILIN_DPTX_SEC0_AUDIO_ENABLE),
+		trilin_dp_read(dp, TRILIN_DPTX_SEC0_AUDIO_FIFO_READY),
+		trilin_dp_read(dp, TRILIN_DPTX_SEC0_AUDIO_FIFO_OVERFLOW),
+		trilin_dp_read(dp, TRILIN_DPTX_SEC0_PACKET_COUNT));
 }
 
 static int dptx_audio_hw_params(struct device *dev, void *data,
