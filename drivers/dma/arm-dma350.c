@@ -746,32 +746,8 @@ static enum dma_status d350_tx_status(struct dma_chan *chan, dma_cookie_t cookie
 	if (cookie == dch->cookie) {
 		status = dch->status;
 		if (dch->desc && dch->desc->cyclic) {
-			/*
-			 * Use the memory-side address in the same controller
-			 * address space as the command links. Fall back to the
-			 * IRQ-counted residue if no stable in-buffer address is
-			 * available, for example before the first command fetch.
-			 */
-			size_t total = dch->desc->num_periods * dch->desc->period_len;
-			u32 addr_reg = dch->desc->dir == DMA_MEM_TO_DEV ?
-				       CH_SRCADDR : CH_DESADDR;
-			u32 hi, lo, hi_new;
-			int retries = 3;
-			u64 addr;
-
-			hi_new = readl_relaxed(dch->base + addr_reg + 4);
-			do {
-				hi = hi_new;
-				lo = readl_relaxed(dch->base + addr_reg);
-				hi_new = readl_relaxed(dch->base + addr_reg + 4);
-			} while (hi != hi_new && --retries);
-			addr = ((u64)hi << 32) | lo;
-
-			if (hi == hi_new && addr >= dch->desc->buf_addr &&
-			    addr - dch->desc->buf_addr < total)
-				residue = total - (size_t)(addr - dch->desc->buf_addr);
-			else
-				residue = dch->residue;
+			/* A stale IRQ count after a live read can look like a wrap. */
+			residue = dch->residue;
 		} else {
 			if (status == DMA_IN_PROGRESS || status == DMA_PAUSED)
 				dch->residue = d350_get_residue(dch);
