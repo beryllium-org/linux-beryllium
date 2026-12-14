@@ -2544,7 +2544,6 @@
 		clock-names = "core", "aclk", "hclk";
 		resets = <&scmi_reset SCMI_SRST_CRYPTO_CORE>;
 		reset-names = "core";
-		status = "disabled";
 	};
 
 	rng@fe378000 {
