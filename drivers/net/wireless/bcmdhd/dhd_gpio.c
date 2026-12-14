@@ -1,6 +1,7 @@
 
 #include <osl.h>
 #include <dhd_linux.h>
+#include <dhd_static_buf.h>
 #include <linux/gpio.h>
 #ifdef BCMDHD_DTS
 #if (LINUX_VERSION_CODE < KERNEL_VERSION(7, 1, 0))
@@ -36,14 +37,6 @@ static int dhd_of_get_named_gpio(const struct device_node *np, const char *propn
 #include <linux/rfkill-wlan.h>
 #endif
 
-#ifdef CONFIG_DHD_USE_STATIC_BUF
-#if defined(BCMDHD_MDRIVER) && !defined(DHD_STATIC_IN_DRIVER)
-extern void *dhd_wlan_mem_prealloc(uint bus_type, int index,
-	int section, unsigned long size);
-#else
-extern void *dhd_wlan_mem_prealloc(int section, unsigned long size);
-#endif
-#endif /* CONFIG_DHD_USE_STATIC_BUF */
 #ifdef CUSTOMER_HW_ROCKCHIP
 #ifdef BCMPCIE
 //extern void rk_pcie_power_on_atu_fixup(void);
