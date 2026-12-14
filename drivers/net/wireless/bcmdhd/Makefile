@@ -1,0 +1,65 @@
+# SPDX-License-Identifier: GPL-2.0-only
+# SDIO configuration of Armbian bcmdhd-dkms 3b12c096d0fc.
+obj-$(CONFIG_BCMDHD_SDIO) += dhd_static_buf_sdio.o bcmdhd_sdio.o
+dhd_static_buf_sdio-y := dhd_static_buf.o
+bcmdhd_sdio-y := aiutils.o siutils.o sbutils.o bcmutils.o bcmwifi_channels.o \
+	bcmxtlv.o bcm_app_utils.o bcmstdlib_s.o dhd_linux.o dhd_linux_platdev.o \
+	dhd_linux_sched.o dhd_pno.o dhd_common.o dhd_ip.o dhd_linux_wq.o \
+	dhd_custom_gpio.o bcmevent.o hndpmu.o linux_osl.o wldev_common.o \
+	wl_android.o dhd_debug_linux.o dhd_debug.o dhd_mschdbg.o dhd_dbg_ring.o \
+	hnd_pktq.o hnd_pktpool.o linux_pkt.o frag.o dhd_linux_exportfs.o \
+	dhd_linux_pktdump.o linuxerrmap.o dhd_linux_tx.o dhd_linux_rx.o \
+	fwpkg_utils.o dhd_config.o dhd_ccode.o wl_event.o wl_android_ext.o \
+	wl_iapsta.o wl_escan.o wl_timer.o wl_cfg80211.o wl_cfgscan.o wl_cfgp2p.o \
+	wl_linux_mon.o wl_cfg_btcoex.o wl_cfgvendor.o dhd_cfg80211.o wl_cfgvif.o \
+	wl_roam.o bcmsdh.o bcmsdh_linux.o bcmsdh_sdmmc.o bcmsdh_sdmmc_linux.o \
+	dhd_sdio.o dhd_cdc.o dhd_wlfc.o dhd_gpio.o
+bcmdhd_sdio-$(CONFIG_WIRELESS_EXT) += wl_iw.o
+ccflags-$(CONFIG_WIRELESS_EXT) += -DSOFTAP -DWL_WIRELESS_EXT -DUSE_IW
+
+ccflags-y += -I$(src)/include -I$(src) -Wno-date-time -Wno-strict-prototypes \
+	-Wno-uninitialized -Wno-unused-but-set-variable -Wno-address
+ccflags-y += -Dlinux -DLINUX -DBCMDRIVER -DBCMUTILS_ERR_CODES -DBCMDONGLEHOST \
+	-DBCMDMA32 -DBCMFILEIMAGE -DDHDTHREAD -DDHD_DEBUG -DSHOW_EVENTS \
+	-DGET_OTP_MAC_ENABLE -DWIFI_ACT_FRAME -DARP_OFFLOAD_SUPPORT \
+	-DSUPPORT_PM2_ONLY -DPKTPRIO_OVERRIDE -DKEEP_ALIVE -DPKT_FILTER_SUPPORT \
+	-DDHDTCPACK_SUPPRESS -DDHD_DONOT_FORWARD_BCMEVENT_AS_NETWORK_PKT \
+	-DOEM_ANDROID -DMULTIPLE_SUPPLICANT -DTSQ_MULTIPLIER -DMFP \
+	-DDHD_8021X_DUMP -DPOWERUP_MAX_RETRY=0 -DIFACE_HANG_FORCE_DEV_CLOSE \
+	-DWAIT_DEQUEUE -DUSE_NEW_RSPEC_DEFS -DWL_EXT_IAPSTA -DWL_ESCAN \
+	-DCCODE_LIST -DSUSPEND_EVENT -DKEY_INSTALL_CHECK -DENABLE_INSMOD_NO_FW_LOAD
+ccflags-y += -DWL_CFG80211 -DWLP2P -DWL_CFG80211_STA_EVENT \
+	-DWL_CFG80211_GON_COLLISION -DCONFIG_CFG80211_INTERNAL_REGDB -DWL_CAP_HE \
+	-DWL_6G_BAND -DWL_5P9G -DWL_P2P_6G -DWL11U -DWL_IFACE_COMB_NUM_CHANNELS \
+	-DCUSTOM_PNO_EVENT_LOCK_xTIME=10 -DWL_SUPPORT_AUTO_CHANNEL \
+	-DWL_SUPPORT_BACKPORTED_KPATCHES -DESCAN_RESULT_PATCH \
+	-DESCAN_BUF_OVERFLOW_MGMT -DVSDB -DWL_CFG80211_VSDB_PRIORITIZE_SCAN_REQUEST \
+	-DWLTDLS -DMIRACAST_AMPDU_SIZE=8 -DWL_VIRTUAL_APSTA -DSTA_MGMT \
+	-DSOFTAP_UAPSD_OFF -DWL_SOFTAP_ACS -DNUM_SCB_MAX_PROBE=3 -DWL_SCB_TIMEOUT=10 \
+	-DEXPLICIT_DISCIF_CLEANUP -DDHD_USE_SCAN_WAKELOCK -DSPECIFIC_MAC_GEN_SCHEME \
+	-DWL_IFACE_MGMT -DSUPPORT_RSSI_SUM_REPORT -DWLFBT -DWL_GCMP_SUPPORT \
+	-DWL_OWE -DWL_SAE_FT -DROAM_CHANNEL_CACHE -DDHD_LOSSLESS_ROAMING \
+	-DGTK_OFFLOAD_SUPPORT -DWL_CLIENT_SAE -DCONNECT_INFO_WAR -DWL_ROAM_WAR \
+	-DVNDR_IE_WAR -DRESTART_AP_WAR -DRXF0OVFL_REINIT_WAR
+ccflags-y += -DBCMSDIO -DMMC_SDIO_ABORT -DUSE_SDIOFIFO_IOVAR -DBCMLXSDMMC \
+	-DBDC -DDHD_USE_IDLECOUNT -DCUSTOM_SDIO_F2_BLKSIZE=256 -DBCMSDIOH_TXGLOM \
+	-DBCMSDIOH_TXGLOM_EXT -DBCMSDIOH_STATIC_COPY_BUF -DRXFRAME_THREAD \
+	-DDHDENABLE_TAILPAD -DSUPPORT_P2P_GO_PS -DBCMSDIO_RXLIM_POST \
+	-DBCMSDIO_TXSEQ_SYNC -DCONSOLE_DPC -DBCMSDIO_INTSTATUS_WAR -DMMC_HW_RESET \
+	-DOOB_INTR_ONLY -DCUSTOMER_OOB -DHW_OOB -DBUS_TYPE=\"\" -DPROP_TXSTATUS \
+	-DPROPTX_MAXCOUNT -DLIMIT_BORROW -DBULK_DEQUEUE -DPROP_TXSTATUS_VSDB \
+	-DANDROID_VERSION=0 -DDHD_ARP_DUMP -DDHD_DHCP_DUMP -DDHD_ICMP_DUMP \
+	-DDHD_DNS_DUMP -DDHD_TRX_DUMP -DTPUT_MONITOR -DCHECK_DOWNLOAD_FW \
+	-DPKT_STATICS -DKSO_DEBUG -DDHD_TPUT_PATCH -DTCPACK_INFO_MAXNUM=40 \
+	-DTCPDATA_INFO_MAXNUM=40 -DDYNAMIC_MAX_HDR_READ -DUPDATE_MODULE_NAME \
+	-DGET_OTP_MODULE_NAME -DCOMPAT_OLD_MODULE -DBCMDHD_MODULAR \
+	-DBOARD_MODULAR_INIT -DBCMDHD_DTS -DCUSTOMER_HW -DDHD_OF_SUPPORT \
+	-DBCM_USE_PLATFORM_STRLCPY -DDHD_SUPPORT_VFS_CALL -DSTATIC_WL_PRIV_STRUCT \
+	-DENHANCED_STATIC_BUF -DCONFIG_DHD_USE_STATIC_BUF
+
+# Keep all auto-selected files in the directory used by ap6611s-firmware.
+fwdir := /usr/lib/firmware/ap6275p
+ccflags-y += -DCONFIG_BCMDHD_FW_PATH='"$(fwdir)/fw_syn43711a0_sdio.bin"' \
+	-DCONFIG_BCMDHD_NVRAM_PATH='"$(fwdir)/nvram_ap6611s.txt"' \
+	-DCONFIG_BCMDHD_CLM_PATH='"$(fwdir)/clm_syn43711a0.blob"' \
+	-DCONFIG_BCMDHD_CONFIG_PATH='"$(fwdir)/config_syn43711a0.txt"'
