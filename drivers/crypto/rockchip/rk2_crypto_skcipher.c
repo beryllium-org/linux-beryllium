@@ -7,6 +7,7 @@
  */
 #include <linux/delay.h>
 #include <linux/dma-mapping.h>
+#include <linux/interrupt.h>
 #include <linux/pm_runtime.h>
 #include <linux/reset.h>
 #include <linux/unaligned.h>
@@ -622,6 +623,24 @@ int rk2_cipher_run(struct crypto_engine *engine, void *async_req)
 
 		timeout = wait_for_completion_timeout(&rkc->complete,
 						      msecs_to_jiffies(2000));
+		if (!timeout) {
+			dev_err(rkc->dev, "DMA timeout\n");
+			err = -ETIMEDOUT;
+		} else if (!rkc->status) {
+			dev_err(rkc->dev, "DMA error\n");
+#ifdef CONFIG_CRYPTO_DEV_ROCKCHIP2_DEBUG
+			rk2_print(rkc);
+#endif
+			err = -EIO;
+		}
+
+		if (err) {
+			reset_control_assert(rkc->rst);
+			udelay(10);
+			reset_control_deassert(rkc->rst);
+			synchronize_irq(rkc->irq);
+		}
+
 		if (sgs == sgd) {
 			dma_unmap_sg(rkc->dev, sgs, 1, DMA_BIDIRECTIONAL);
 		} else {
@@ -629,27 +648,8 @@ int rk2_cipher_run(struct crypto_engine *engine, void *async_req)
 			dma_unmap_sg(rkc->dev, sgd, 1, DMA_FROM_DEVICE);
 		}
 
-		if (!timeout) {
-			dev_err(rkc->dev, "DMA timeout\n");
-			err = -ETIMEDOUT;
-			reset_control_assert(rkc->rst);
-			udelay(10);
-			reset_control_deassert(rkc->rst);
-			synchronize_irq(rkc->irq);
+		if (err)
 			goto exit;
-		}
-
-		if (!rkc->status) {
-			dev_err(rkc->dev, "DMA error\n");
-#ifdef CONFIG_CRYPTO_DEV_ROCKCHIP2_DEBUG
-			rk2_print(rkc);
-#endif
-			err = -EIO;
-			reset_control_assert(rkc->rst);
-			udelay(10);
-			reset_control_deassert(rkc->rst);
-			goto exit;
-		}
 
 		if (areq->iv && ivsize > 0) {
 			offset = this_len - ivsize;
