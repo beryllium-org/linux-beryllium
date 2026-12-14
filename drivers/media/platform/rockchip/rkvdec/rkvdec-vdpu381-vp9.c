@@ -557,6 +557,8 @@ static void config_registers(struct rkvdec_ctx *ctx,
 	unsigned int i;
 	u32 pixels;
 
+	memset(regs, 0, sizeof(*regs));
+
 	dec_params = run->decode_params;
 	dst = vb2_to_rkvdec_decoded_buf(&run->base.bufs.dst->vb2_buf);
 	ref_bufs[0] = get_ref_buf(ctx, &dst->base.vb, dec_params->last_frame_ts);
