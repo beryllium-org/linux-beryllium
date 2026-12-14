@@ -349,9 +349,6 @@ long long temp_raw;
 #endif /* ENABLE_WAKEUP_PKT_DUMP */
 #endif /* defined(CONFIG_PM_SLEEP) */
 
-#if defined(OOB_INTR_ONLY) || defined(BCMSPI_ANDROID) || defined(FORCE_WOWLAN)
-extern void dhd_enable_oob_intr(struct dhd_bus *bus, bool enable);
-#endif /* defined(OOB_INTR_ONLY) || defined(BCMSPI_ANDROID) */
 #if defined(OEM_ANDROID)
 static void dhd_hang_process(struct work_struct *work_data);
 #endif /* OEM_ANDROID */
@@ -1068,10 +1065,6 @@ static int dhd_suspend_resume_helper(struct dhd_info *dhd, int val, int force);
 #if defined(DHD_FILE_DUMP_EVENT) && defined(DHD_FW_COREDUMP)
 static void dhd_dump_proc(struct work_struct *work_data);
 #endif /* DHD_FILE_DUMP_EVENT && DHD_FW_COREDUMP */
-
-#if defined(BCMSDIO)
-extern void dhd_bus_check_srmemsize(dhd_pub_t *dhdp);
-#endif /* BCMSDIO */
 
 #ifdef CUSTOM_EVENT_PM_WAKE
 void

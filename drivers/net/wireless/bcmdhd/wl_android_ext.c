@@ -24,6 +24,7 @@
 #include <dhd_dbg.h>
 #include <dngl_stats.h>
 #include <dhd.h>
+#include <dhd_bus.h>
 #include <dhd_config.h>
 #ifdef WL_CFG80211
 #include <wl_cfg80211.h>
@@ -107,8 +108,6 @@ uint android_msg_level = ANDROID_ERROR_LEVEL | ANDROID_MSG_LEVEL;
 #if defined(PKT_STATICS) && defined(BCMSDIO)
 #define CMD_DUMP_PKT_STATICS			"DUMP_PKT_STATICS"
 #define CMD_CLEAR_PKT_STATICS			"CLEAR_PKT_STATICS"
-extern void dhd_bus_dump_txpktstatics(dhd_pub_t *dhdp);
-extern void dhd_bus_clear_txpktstatics(dhd_pub_t *dhdp);
 #endif /* PKT_STATICS && BCMSDIO */
 
 #ifdef IDHCP
