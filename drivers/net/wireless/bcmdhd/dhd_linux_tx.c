@@ -86,6 +86,7 @@
 #include <dhd_linux_wq.h>
 #include <dhd.h>
 #include <dhd_linux.h>
+#include <dhd_linux_tx.h>
 #include <dhd_linux_pktdump.h>
 #ifdef DHD_WET
 #include <dhd_wet.h>
