@@ -355,6 +355,7 @@ extern void dhd_enable_oob_intr(struct dhd_bus *bus, bool enable);
 #if defined(OEM_ANDROID)
 static void dhd_hang_process(struct work_struct *work_data);
 #endif /* OEM_ANDROID */
+MODULE_DESCRIPTION("Broadcom DHD wireless driver");
 MODULE_LICENSE("GPL and additional rights");
 
 #if defined(MULTIPLE_SUPPLICANT)
