@@ -57,7 +57,6 @@ extern void dhd_wlan_deinit_plat_data(wifi_adapter_info_t *adapter);
 
 #if defined(SUPPORT_MULTIPLE_BOARD_REVISION)
 #include <linux/of.h>
-extern char* dhd_get_device_dt_name(void);
 #endif /* SUPPORT_MULTIPLE_BOARD_REVISION */
 
 #ifdef DHD_WIFI_SHUTDOWN
@@ -676,7 +675,7 @@ static int wifi_ctrlfunc_register_drv(void)
 	return wifi_plat_dev_probe_ret;
 }
 
-void wifi_ctrlfunc_unregister_drv(void)
+static void wifi_ctrlfunc_unregister_drv(void)
 {
 #ifndef CONFIG_DTS
 	wifi_adapter_info_t *adapter = NULL;
