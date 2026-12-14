@@ -761,6 +761,9 @@ static int validate_dec_params(struct rkvdec_ctx *ctx,
 {
 	unsigned int aligned_width, aligned_height;
 
+	if (dec_params->profile != 0)
+		return -EINVAL;
+
 	aligned_width = round_up(dec_params->frame_width_minus_1 + 1, 64);
 	aligned_height = round_up(dec_params->frame_height_minus_1 + 1, 64);
 
