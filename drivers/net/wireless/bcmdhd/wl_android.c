@@ -1071,7 +1071,7 @@ static int wl_android_set_suspendmode(struct net_device *dev, char *command)
 	return ret;
 }
 
-int wl_android_get_80211_mode(struct net_device *dev, char *command, int total_len)
+static int wl_android_get_80211_mode(struct net_device *dev, char *command, int total_len)
 {
 	uint8 mode[5];
 	int  error = 0;
@@ -1090,7 +1090,7 @@ int wl_android_get_80211_mode(struct net_device *dev, char *command, int total_l
 
 extern chanspec_t
 wl_chspec_driver_to_host(chanspec_t chanspec);
-int wl_android_get_chanspec(struct net_device *dev, char *command, int total_len)
+static int wl_android_get_chanspec(struct net_device *dev, char *command, int total_len)
 {
 	int error = 0;
 	int bytes_written = 0;
@@ -1162,7 +1162,7 @@ int wl_android_get_chanspec(struct net_device *dev, char *command, int total_len
 }
 
 /* returns current datarate datarate returned from firmware are in 500kbps */
-int wl_android_get_datarate(struct net_device *dev, char *command, int total_len)
+static int wl_android_get_datarate(struct net_device *dev, char *command, int total_len)
 {
 	int  error = 0;
 	int datarate = 0;
@@ -1178,7 +1178,7 @@ int wl_android_get_datarate(struct net_device *dev, char *command, int total_len
 	return bytes_written;
 }
 
-int wl_android_get_assoclist(struct net_device *dev, char *command, int total_len)
+static int wl_android_get_assoclist(struct net_device *dev, char *command, int total_len)
 {
 	int  error = 0;
 	int bytes_written = 0;
@@ -3038,7 +3038,7 @@ done:
 	return ret;
 }
 
-s32
+static s32
 wl_android_get_freq_list_chanspecs(struct net_device *ndev, wl_uint32_list_t *list,
 	s32 buflen, const char* cmd_str, int sta_channel, chanspec_band_t sta_acs_band)
 {
@@ -3288,7 +3288,7 @@ wl_android_restore_auto_channel_scan_state(struct net_device *ndev)
 	return BCME_OK;
 }
 
-s32
+static s32
 wl_android_get_best_channels(struct net_device *dev, char* cmd, int total_len)
 {
 	int channel = 0;
@@ -3842,7 +3842,7 @@ done2:
 }
 #endif /* WL_SUPPORT_AUTO_CHANNEL */
 
-int wl_android_set_roam_mode(struct net_device *dev, char *command)
+static int wl_android_set_roam_mode(struct net_device *dev, char *command)
 {
 	int error = BCME_OK;
 	int mode = 0;
@@ -3865,7 +3865,7 @@ int wl_android_set_roam_mode(struct net_device *dev, char *command)
 	return  error;
 }
 
-int wl_android_set_ibss_beacon_ouidata(struct net_device *dev, char *command, int total_len)
+static int wl_android_set_ibss_beacon_ouidata(struct net_device *dev, char *command, int total_len)
 {
 	char ie_buf[VNDR_IE_MAX_LEN];
 	char *ioctl_buf = NULL;
@@ -4414,7 +4414,7 @@ nlmsg_failure:
 }
 #endif /* WL_NETLINK */
 
-int wl_keep_alive_set(struct net_device *dev, char* extra)
+static int wl_keep_alive_set(struct net_device *dev, char *extra)
 {
 	wl_mkeep_alive_pkt_v1_t	mkeep_alive_pkt;
 	int ret;
@@ -4851,7 +4851,7 @@ wl_android_murx_bfe_cap(struct net_device *dev, int val)
 #endif /* WL_MURX */
 
 #ifdef SUPPORT_RSSI_SUM_REPORT
-int
+static int
 wl_android_get_rssi_per_ant(struct net_device *dev, char *command, int total_len)
 {
 	wl_rssi_ant_mimo_t rssi_ant_mimo;
@@ -4924,7 +4924,7 @@ wl_android_get_rssi_per_ant(struct net_device *dev, char *command, int total_len
 	return bytes_written;
 }
 
-int
+static int
 wl_android_set_rssi_logging(struct net_device *dev, char *command, int total_len)
 {
 	rssilog_set_param_t set_param;
@@ -4977,7 +4977,7 @@ wl_android_set_rssi_logging(struct net_device *dev, char *command, int total_len
 	return err;
 }
 
-int
+static int
 wl_android_get_rssi_logging(struct net_device *dev, char *command, int total_len)
 {
 	rssilog_get_param_t get_param;
@@ -5087,7 +5087,7 @@ wl_android_get_lqcm_report(struct net_device *dev, char *command, int total_len)
 }
 #endif /* SUPPORT_LQCM */
 
-int
+static int
 wl_android_get_snr(struct net_device *dev, char *command, int total_len)
 {
 	int bytes_written, error = 0;
@@ -8025,7 +8025,7 @@ wl_android_set_primary_inet(struct net_device *ndev, char *command, int total_le
 }
 #endif /* WL_DUAL_STA */
 
-int
+static int
 wl_android_set_wsec_info(struct net_device *dev, char *command)
 {
 	int error = BCME_OK;
@@ -9142,11 +9142,6 @@ wl_genl_handle_msg(
 	return 0;
 }
 #endif /* WL_GENL */
-
-int wl_fatal_error(void * wl, int rc)
-{
-	return FALSE;
-}
 
 void
 wl_android_set_wifi_on_flag(bool enable)
