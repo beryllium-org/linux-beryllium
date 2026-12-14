@@ -632,8 +632,6 @@ extern int si_pcie_configspace_get(const si_t *sih, uint8 *buf, uint size);
 
 #ifndef BCMDONGLEHOST
 extern void si_muxenab(si_t *sih, uint32 w);
-extern uint32 si_clear_backplane_to(si_t *sih);
-extern void si_slave_wrapper_add(si_t *sih);
 
 #ifdef AXI_TIMEOUTS_NIC
 extern uint32 si_clear_backplane_to_fast(void *sih, void *addr);
@@ -643,6 +641,9 @@ extern uint32 si_clear_backplane_to_fast(void *sih, void *addr);
 extern uint32 si_clear_backplane_to_per_core(si_t *sih, uint coreid, uint coreunit, void *wrap);
 #endif /* AXI_TIMEOUTS || AXI_TIMEOUTS_NIC */
 #endif /* !BCMDONGLEHOST */
+
+uint32 si_clear_backplane_to(si_t *sih);
+void si_slave_wrapper_add(si_t *sih);
 
 extern uint32 si_findcoreidx_by_axiid(const si_t *sih, uint32 axiid);
 extern void si_wrapper_get_last_error(const si_t *sih, uint32 *error_status, uint32 *core,
