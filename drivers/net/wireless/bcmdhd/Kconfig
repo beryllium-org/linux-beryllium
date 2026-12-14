@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config BCMDHD_SDIO
+	tristate "Synaptics SYN43711 SDIO Wi-Fi (BCMDHD)"
+	depends on m && MMC && CFG80211 && OF && GPIOLIB && GPIOLIB_LEGACY
+	help
+	  Enable the vendor FullMAC driver for AP6611S modules with a
+	  SYN43711 SDIO radio and a dedicated host wake GPIO. The MMC
+	  host must sequence the module before it can be discovered.
+
+	  This builds bcmdhd_sdio and dhd_static_buf_sdio. Firmware and
+	  board calibration files are expected in /usr/lib/firmware/ap6275p/.
