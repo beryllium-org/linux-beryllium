@@ -315,20 +315,6 @@ static void dpu_sw_reset(struct linlondp_dev *mdev)
 	linlondp_write32_mask(gcu, BLK_CONTROL, GCU_CONTROL_SRST, GCU_CONTROL_SRST);
 }
 
-static int dp_reset(struct dp_dev *dp)
-{
-	u32 __iomem *gcu = dp->gcu_addr;
-	int ret;
-
-	linlondp_write32(gcu, BLK_CONTROL, GCU_CONTROL_SRST);
-
-	ret = dp_wait_cond(!(linlondp_read32(gcu, BLK_CONTROL) &
-			     GCU_CONTROL_SRST),
-			   100, 1000, 10000);
-
-	return ret;
-}
-
 void dp_read_block_header(u32 __iomem *reg, struct block_header *blk)
 {
 	int i;
@@ -378,7 +364,7 @@ static int dp_enum_resources(struct linlondp_dev *mdev)
 	dp->periph_addr = mdev->reg_base + (DP_BLOCK_OFFSET_PERIPH >> 2);
 
 	/*
-	 * DPTSW: no dp_reset() here.  Writing SRST into a DPU that UEFI
+	 * DPTSW: do not reset here.  Writing SRST into a DPU that UEFI
 	 * GOP is scanning out of wedges the bus on this firmware and hangs
 	 * the boot; the controller runs from power-on until the KMS
 	 * handover.  The block walk below only reads, and atomic_enable()
