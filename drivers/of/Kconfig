@@ -128,7 +128,7 @@ config OF_NUMA
 
 config OF_CONFIGFS
 	bool "Device tree overlay configfs interface"
-	depends on SYSFS && FW_LOADER=y
+	depends on SYSFS
 	select CONFIGFS_FS
 	select OF_OVERLAY
 	help
