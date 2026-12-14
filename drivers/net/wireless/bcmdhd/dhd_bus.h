@@ -55,6 +55,20 @@ extern void dhd_bus_stop(struct dhd_bus *bus, bool enforce_mutex);
 /* Initialize bus module: prepare for communication w/dongle */
 extern int dhd_bus_init(dhd_pub_t *dhdp, bool enforce_mutex);
 
+#if defined(OOB_INTR_ONLY) || defined(BCMSPI_ANDROID) || defined(FORCE_WOWLAN)
+void dhd_enable_oob_intr(struct dhd_bus *bus, bool enable);
+#endif
+
+#ifdef BCMSDIO
+void dhd_bus_check_srmemsize(dhd_pub_t *dhdp);
+void dhd_bus_pktq_flush(dhd_pub_t *dhdp);
+int dhd_sr_config(dhd_pub_t *dhd, bool on);
+#ifdef PKT_STATICS
+void dhd_bus_dump_txpktstatics(dhd_pub_t *dhdp);
+void dhd_bus_clear_txpktstatics(dhd_pub_t *dhdp);
+#endif
+#endif
+
 /* Get the Bus Idle Time */
 extern void dhd_bus_getidletime(dhd_pub_t *dhdp, int *idletime);
 

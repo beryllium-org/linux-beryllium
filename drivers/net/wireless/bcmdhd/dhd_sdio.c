@@ -664,14 +664,16 @@ static const uint max_roundup = 512;
 static bool dhd_readahead;
 
 #if defined(BCMSDIOH_TXGLOM_EXT)
-bool
-dhdsdio_is_dataok(dhd_bus_t *bus) {
+static bool
+dhdsdio_is_dataok(dhd_bus_t *bus)
+{
 	return (((uint8)(bus->tx_max - bus->tx_seq) - bus->dhd->conf->tx_max_offset > 1) && \
 	(((uint8)(bus->tx_max - bus->tx_seq) & 0x80) == 0));
 }
 
-uint8
-dhdsdio_get_databufcnt(dhd_bus_t *bus) {
+static uint8
+dhdsdio_get_databufcnt(dhd_bus_t *bus)
+{
 	return ((uint8)(bus->tx_max - bus->tx_seq) - 1 - bus->dhd->conf->tx_max_offset);
 }
 #endif
@@ -1376,9 +1378,10 @@ dhdsdio_clk_kso_enab(dhd_bus_t *bus, bool on)
 	else
 		conf->kso_try_array[9] += 1;
 #endif
-	if (try_cnt > 2)
+	if (try_cnt > 2) {
 		KSO_DBG(("%s> op:%s, try_cnt:%d, rd_val:%x, ERR:%x \n",
 			__FUNCTION__, (on ? "KSO_SET" : "KSO_CLR"), try_cnt, rd_val, err));
+	}
 
 	if (try_cnt > try_max)  {
 		DHD_ERROR(("%s> op:%s, ERROR: try_cnt:%d, rd_val:%x, ERR:%x \n",
@@ -1457,7 +1460,7 @@ dhdsdio_sleepcsr_get(dhd_bus_t *bus)
 	return val;
 }
 
-uint8
+static uint8
 dhdsdio_devcap_get(dhd_bus_t *bus)
 {
 	return bcmsdh_cfg_read(bus->sdh, SDIO_FUNC_0, SDIOD_CCCR_BRCM_CARDCAP, NULL);
@@ -4573,7 +4576,7 @@ dhd_socram_dump(dhd_bus_t * bus)
 #endif
 }
 
-int
+static int
 dhdsdio_downloadvars(dhd_bus_t *bus, void *arg, int len)
 {
 	int bcmerror = BCME_OK;
@@ -8686,7 +8689,7 @@ dhd_bus_dpc(struct dhd_bus *bus)
 	return resched;
 }
 
-void
+static void
 dhdsdio_isr(void *arg)
 {
 	dhd_bus_t *bus = (dhd_bus_t*)arg;
@@ -10327,7 +10330,7 @@ dhd_bus_download_firmware(struct dhd_bus *bus, osl_t *osh,
 	return ret;
 }
 
-int
+static int
 dhd_set_bus_params(struct dhd_bus *bus)
 {
 	int ret = 0;
