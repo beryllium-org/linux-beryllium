@@ -454,7 +454,7 @@ int rk2_cipher_run(struct crypto_engine *engine, void *async_req)
 	    container_of(alg, struct rk2_crypto_template, alg.skcipher.base);
 	struct rk2_crypto_dev *rkc = rctx->dev;
 	struct rk2_crypto_lli *dd = &rkc->tl[0];
-	u32 m, v;
+	u32 m;
 	int i;
 	unsigned int offset;
 	unsigned long timeout;
