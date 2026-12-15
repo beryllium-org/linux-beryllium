@@ -2271,7 +2271,7 @@ wl_ext_sta_connecting(struct net_device *dev)
 	return connecting;
 }
 
-static bool
+static bool __maybe_unused
 wl_ext_sta_handshaking(struct net_device *dev)
 {
 	struct wl_if_info *cur_if = NULL;

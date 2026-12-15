@@ -540,7 +540,7 @@ out_err:
 }
 
 struct wireless_dev * wl_get_scan_wdev(struct bcm_cfg80211 *cfg);
-struct net_device *
+static struct net_device *
 wl_get_scan_ndev(struct bcm_cfg80211 *cfg)
 {
 	struct wireless_dev *wdev = NULL;
@@ -3678,7 +3678,7 @@ scan_done_out:
 	return err;
 }
 
-void wl_notify_scan_done(struct bcm_cfg80211 *cfg, bool aborted)
+static void __maybe_unused wl_notify_scan_done(struct bcm_cfg80211 *cfg, bool aborted)
 {
 #if defined(CONFIG_TIZEN)
 	struct net_device *ndev = NULL;
