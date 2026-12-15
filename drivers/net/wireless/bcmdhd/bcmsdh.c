@@ -45,7 +45,6 @@
 #include <bcmsdbus.h>	/* common SDIO/controller interface */
 #include <sbsdio.h>	/* SDIO device core hardware definitions. */
 #include <sdio.h>	/* SDIO Device and Protocol Specs */
-#include <bcmsdh_sdmmc.h>
 
 #if defined(BT_OVER_SDIO)
 #include <dhd_bt_interface.h>
