@@ -2391,7 +2391,7 @@ exit:
 	return ret;
 }
 
-uint wl_get_port_num(wl_io_pport_t *io_pport)
+static uint __maybe_unused wl_get_port_num(wl_io_pport_t *io_pport)
 {
 	return 0;
 }
@@ -2450,7 +2450,7 @@ int dhd_bus_console_in(dhd_pub_t *dhd, uchar *msg, uint msglen)
 #endif /* DHD_DEBUG && BCMDBUS  */
 
 #ifdef DHD_DEBUG
-int
+static int
 dhd_mem_debug(dhd_pub_t *dhd, uchar *msg, uint msglen)
 {
 	unsigned long int_arg = 0;
@@ -6033,14 +6033,14 @@ dngl_host_event_process(dhd_pub_t *dhdp, bcm_dngl_event_t *event,
  * is being integrated to Android, Linux etc.
  */
 #if !defined(NDIS)
-int
+static int
 wl_event_process_default(wl_event_msg_t *event, struct wl_evt_pport *evt_pport)
 {
 	return BCME_OK;
 }
 #endif
 
-int
+static int __maybe_unused
 wl_event_process(dhd_pub_t *dhd_pub, int *ifidx, void *pktdata,
 	uint pktlen, void **data_ptr, void *raw_event)
 {
@@ -6549,7 +6549,7 @@ wl_pattern_atoh(char *src, char *dst)
 }
 
 #if defined(PKT_FILTER_SUPPORT) || defined(DHD_PKT_LOGGING)
-int
+static int __maybe_unused
 pattern_atoh_len(char *src, char *dst, int len)
 {
 	int i;
@@ -7971,7 +7971,7 @@ wl_parse_ssid_list_tlv(char** list_str, wlc_ssid_ext_t* ssid, int max, int *byte
 /*
  *  data parsing from ComboScan tlv list
 */
-int
+static int __maybe_unused
 wl_iw_parse_data_tlv(char** list_str, void *dst, int dst_size, const char token,
                      int input_size, int *bytes_left)
 {
@@ -8021,7 +8021,7 @@ wl_iw_parse_data_tlv(char** list_str, void *dst, int dst_size, const char token,
 /*
  *  channel list parsing from cscan tlv list
 */
-int
+static int __maybe_unused
 wl_iw_parse_channel_list_tlv(char** list_str, uint16* channel_list,
                              int channel_num, int *bytes_left)
 {
@@ -8071,7 +8071,7 @@ wl_iw_parse_channel_list_tlv(char** list_str, uint16* channel_list,
  * and returns updated idx; if idx >= max not all fit, the excess have
  * not been copied.  Returns -1 on empty string, or on ssid too long.
  */
-int
+static int __maybe_unused
 wl_iw_parse_ssid_list(char** list_str, wlc_ssid_t* ssid, int idx, int max)
 {
 	char* str, *ptr;
@@ -8112,7 +8112,7 @@ wl_iw_parse_ssid_list(char** list_str, wlc_ssid_t* ssid, int idx, int max)
 /*
  * Parse channel list from iwpriv CSCAN
  */
-int
+static int __maybe_unused
 wl_iw_parse_channel_list(char** list_str, uint16* channel_list, int channel_num)
 {
 	int num;
@@ -8380,7 +8380,7 @@ err:
 }
 #endif /* DHD_LINUX_STD_FW_API */
 
-int
+static int
 dhd_download_2_dongle(dhd_pub_t	*dhd, char *iovar, uint16 flag, uint16 dload_type,
 	unsigned char *dload_buf, int len)
 {
@@ -8685,7 +8685,7 @@ dhd_apply_default_txcap(dhd_pub_t  *dhd, char *path)
 	return 0;
 }
 
-int
+static int
 dhd_check_current_clm_data(dhd_pub_t *dhd)
 {
 	char iovbuf[WLC_IOCTL_SMLEN];
@@ -10732,7 +10732,7 @@ static event_ecounters_cfg_t event_ecounters_cfg_tbl[] = {
 };
 
 /* Accepts an argument to -s, -g or -f and creates an XTLV */
-int
+static int
 dhd_create_ecounters_params(dhd_pub_t *dhd, uint16 type, uint16 if_slice_idx,
 	uint16 stats_rep, uint8 **xtlv)
 {
