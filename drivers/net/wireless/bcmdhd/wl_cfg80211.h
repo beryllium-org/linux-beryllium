@@ -3347,6 +3347,8 @@ void* wl_cfg80211_btcoex_init(struct net_device *ndev);
 void wl_cfg80211_btcoex_deinit(void);
 void wl_cfg80211_btcoex_kill_handler(void);
 #endif /* defined(OEM_ANDROID) */
+int wl_cfg80211_set_btcoex_dhcp(struct net_device *dev,
+				dhd_pub_t *dhd, char *command);
 
 extern chanspec_t wl_chspec_from_legacy(chanspec_t legacy_chspec);
 extern chanspec_t wl_chspec_driver_to_host(chanspec_t chanspec);

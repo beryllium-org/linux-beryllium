@@ -160,7 +160,7 @@ static const pr_advlog_tbl_t advlog_print_tbl[] =
 };
 #endif /* WL_CFGVENDOR_CUST_ADVLOG */
 
-char*
+static char*
 wl_get_kernel_timestamp(void)
 {
 	static char buf[32];
@@ -3181,7 +3181,7 @@ wl_cfgvendor_priv_string_handler(struct wiphy *wiphy,
 	return ret;
 }
 
-struct net_device *
+static struct net_device *
 wl_cfgvendor_get_ndev(struct bcm_cfg80211 *cfg, struct wireless_dev *wdev,
 	const char *data, unsigned long int *out_addr)
 {
@@ -12362,7 +12362,7 @@ const struct nla_policy wifi_tx_power_limits_attr_policy[TX_POWER_ATTRIBUTE_MAX]
 	[TX_POWER_CAP_ENABLE_ATTRIBUTE] = { .type = NLA_U8 },
 };
 
-int
+static int
 wl_cfgvendor_set_tx_power_policy_handler(struct wiphy *wiphy,
 	struct wireless_dev *wdev, const void  *data, int len)
 {
