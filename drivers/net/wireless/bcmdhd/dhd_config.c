@@ -347,7 +347,7 @@ dhd_conf_disable_slpauto(dhd_pub_t *dhd)
 }
 #endif
 
-void
+static void
 dhd_conf_free_chip_nv_path_list(wl_chip_nv_path_list_ctrl_t *chip_nv_list)
 {
 	CONFIG_TRACE("called\n");
@@ -804,7 +804,7 @@ dhd_conf_legacy_msi_chip(dhd_pub_t *dhd)
 }
 #endif
 
-void
+static void
 dhd_conf_free_country_list(struct dhd_conf *conf)
 {
 	country_list_t *country = conf->country_head;
@@ -821,7 +821,7 @@ dhd_conf_free_country_list(struct dhd_conf *conf)
 	CONFIG_TRACE("%d country released\n", count);
 }
 
-void
+static void
 dhd_conf_free_mchan_list(struct dhd_conf *conf)
 {
 	mchan_params_t *mchan = conf->mchan;
@@ -838,7 +838,7 @@ dhd_conf_free_mchan_list(struct dhd_conf *conf)
 	CONFIG_TRACE("%d mchan released\n", count);
 }
 
-const chip_name_map_t*
+static const chip_name_map_t*
 dhd_conf_match_chip(dhd_pub_t *dhd, uint ag_type)
 {
 	uint chip, chiprev;
@@ -859,7 +859,7 @@ dhd_conf_match_chip(dhd_pub_t *dhd, uint ag_type)
 	return NULL;
 }
 
-const chip_name_map_v2_t*
+static const chip_name_map_v2_t*
 dhd_conf_match_chip_v2(dhd_pub_t *dhd)
 {
 	uint chip, chiprev;
@@ -878,7 +878,7 @@ dhd_conf_match_chip_v2(dhd_pub_t *dhd)
 	return NULL;
 }
 
-const module_name_map_v2_t*
+static const module_name_map_v2_t*
 dhd_conf_match_module_v2(dhd_pub_t *dhd)
 {
 	uint chip, chiprev;
@@ -898,7 +898,7 @@ dhd_conf_match_module_v2(dhd_pub_t *dhd)
 }
 
 #ifdef UPDATE_MODULE_NAME
-const module_name_map_t*
+static const module_name_map_t*
 dhd_conf_match_module(dhd_pub_t *dhd)
 {
 	uint devid, chip, chiprev;
@@ -941,7 +941,7 @@ dhd_conf_match_module(dhd_pub_t *dhd)
 }
 #endif
 
-char *
+static char *
 dhd_conf_get_chip_name(dhd_pub_t *dhd, int ag_type, bool *chip_map_v2)
 {
 #ifdef UPDATE_MODULE_NAME
@@ -975,7 +975,7 @@ dhd_conf_get_chip_name(dhd_pub_t *dhd, int ag_type, bool *chip_map_v2)
 	return name;
 }
 
-char *
+static char *
 dhd_conf_get_module_name(dhd_pub_t *dhd, int ag_type)
 {
 #if defined(BCMPCIE) && defined(UPDATE_MODULE_NAME)
@@ -1007,7 +1007,7 @@ dhd_conf_get_module_name(dhd_pub_t *dhd, int ag_type)
 	return name;
 }
 
-int
+static int
 dhd_conf_set_fw_name_by_chip(dhd_pub_t *dhd, char *fw_path)
 {
 	int fw_type, ag_type;
@@ -1112,7 +1112,7 @@ dhd_conf_set_fw_name_by_chip(dhd_pub_t *dhd, char *fw_path)
 	return ag_type;
 }
 
-void
+static void
 dhd_conf_set_clm_name_by_chip(dhd_pub_t *dhd, char *clm_path, int ag_type)
 {
 	char *name_ptr, *chip_name = NULL;
@@ -1145,7 +1145,7 @@ dhd_conf_set_clm_name_by_chip(dhd_pub_t *dhd, char *clm_path, int ag_type)
 	CONFIG_TRACE("clm_path=%s\n", clm_path);
 }
 
-void
+static void
 dhd_conf_set_nv_name_by_chip(dhd_pub_t *dhd, char *nv_path, int ag_type)
 {
 	uint chip, chiprev;
@@ -1231,7 +1231,7 @@ dhd_conf_set_nv_name_by_chip(dhd_pub_t *dhd, char *nv_path, int ag_type)
 	CONFIG_TRACE("nvram_path=%s\n", nv_path);
 }
 
-void
+static void
 dhd_conf_copy_path(dhd_pub_t *dhd, char *dst_name, char *dst_path, char *src_path)
 {
 	int i;
@@ -1257,7 +1257,7 @@ dhd_conf_copy_path(dhd_pub_t *dhd, char *dst_name, char *dst_path, char *src_pat
 }
 
 #ifdef CONFIG_PATH_AUTO_SELECT
-void
+static void
 dhd_conf_set_conf_name_by_chip(dhd_pub_t *dhd, char *conf_path)
 {
 	char *name_ptr, *chip_name = NULL;
@@ -1345,7 +1345,7 @@ dhd_conf_tput_monitor(dhd_pub_t *dhd)
 #endif
 
 #ifdef DHD_TPUT_PATCH
-void
+static void
 dhd_conf_set_tput_patch(dhd_pub_t *dhd)
 {
 	struct dhd_conf *conf = dhd->conf;
@@ -1420,7 +1420,7 @@ dhd_conf_set_tput_patch(dhd_pub_t *dhd)
 	}
 }
 
-void
+static void
 dhd_conf_dump_tput_patch(dhd_pub_t *dhd)
 {
 	struct dhd_conf *conf = dhd->conf;
@@ -1788,7 +1788,7 @@ exit:
 	return ret;
 }
 
-int
+static int
 dhd_conf_map_country_list(dhd_pub_t *dhd, wl_country_t *cspec)
 {
 	int ret = -1;
@@ -1855,7 +1855,7 @@ dhd_conf_set_country(dhd_pub_t *dhd, wl_country_t *cspec)
 	return bcmerror;
 }
 
-int
+static int
 dhd_conf_fix_country(dhd_pub_t *dhd)
 {
 	int bcmerror = -1;
@@ -2060,7 +2060,7 @@ dhd_conf_he_cmd(dhd_pub_t * dhd, char *cmd, char *buf)
 }
 
 #ifndef SUPPORT_RANDOM_MAC_SCAN
-int
+static int
 dhd_conf_scan_mac(dhd_pub_t * dhd, char *cmd, char *buf)
 {
 	uint8 buffer[WLC_IOCTL_SMLEN] = {0, };
@@ -2218,7 +2218,7 @@ dhd_conf_country(dhd_pub_t *dhd, char *cmd, char *buf)
 	return err;
 }
 
-int
+static int
 dhd_conf_autocountry(dhd_pub_t *dhd, char *cmd, char *buf)
 {
 	struct net_device *net;
@@ -2352,7 +2352,7 @@ dhd_conf_get_band(dhd_pub_t *dhd)
 	return band;
 }
 
-int
+static int
 dhd_conf_set_roam(dhd_pub_t *dhd, int ifidx)
 {
 	int bcmerror = -1;
@@ -2392,7 +2392,7 @@ dhd_conf_set_roam(dhd_pub_t *dhd, int ifidx)
 	return bcmerror;
 }
 
-void
+static void
 dhd_conf_add_to_eventbuffer(struct eventmsg_buf *ev, u16 event, bool set)
 {
 	if (!ev || (event > WLC_E_LAST))
@@ -2409,7 +2409,7 @@ dhd_conf_add_to_eventbuffer(struct eventmsg_buf *ev, u16 event, bool set)
 	}
 }
 
-s32
+static s32
 dhd_conf_apply_eventbuffer(dhd_pub_t *dhd, eventmsg_buf_t *ev)
 {
 	char eventmask[WL_EVENTING_MASK_LEN];
@@ -2472,7 +2472,7 @@ dhd_conf_enable_roam_offload(dhd_pub_t *dhd, int enable)
 	return err;
 }
 
-void
+static void
 dhd_conf_set_bw_cap(dhd_pub_t *dhd)
 {
 	struct {
@@ -2499,7 +2499,7 @@ dhd_conf_set_bw_cap(dhd_pub_t *dhd)
 	}
 }
 
-void
+static void
 dhd_conf_get_wme(dhd_pub_t *dhd, int ifidx, int mode, edcf_acparam_t *acp)
 {
 	int bcmerror = -1;
@@ -2547,7 +2547,7 @@ dhd_conf_get_wme(dhd_pub_t *dhd, int ifidx, int mode, edcf_acparam_t *acp)
 	return;
 }
 
-void
+static void
 dhd_conf_update_wme(dhd_pub_t *dhd, int ifidx, int mode,
 	edcf_acparam_t *acparam_cur, int aci)
 {
@@ -3554,7 +3554,7 @@ dhd_conf_get_disable_proptx(dhd_pub_t *dhd)
 }
 #endif
 
-uint
+static uint
 pick_config_vars(char *varbuf, uint len, uint start_pos, char *pickbuf, int picklen)
 {
 	bool findNewline, changenewline=FALSE, pick=FALSE;
@@ -3618,7 +3618,7 @@ pick_config_vars(char *varbuf, uint len, uint start_pos, char *pickbuf, int pick
 	return n; // return current position
 }
 
-bool
+static bool
 dhd_conf_read_chiprev(dhd_pub_t *dhd, int *chip_match,
 	char *full_param, uint len_param)
 {
@@ -3646,7 +3646,7 @@ dhd_conf_read_chiprev(dhd_pub_t *dhd, int *chip_match,
 	return TRUE;
 }
 
-bool
+static bool
 dhd_conf_read_log_level(dhd_pub_t *dhd, char *full_param, uint len_param)
 {
 	char *data = full_param+len_param;
@@ -3703,7 +3703,7 @@ dhd_conf_read_log_level(dhd_pub_t *dhd, char *full_param, uint len_param)
 	return true;
 }
 
-void
+static void
 dhd_conf_read_wme_ac_value(wme_param_t *wme, char *pick, int ac_val)
 {
 	char *pick_tmp, *pch;
@@ -3735,7 +3735,7 @@ dhd_conf_read_wme_ac_value(wme_param_t *wme, char *pick, int ac_val)
 
 }
 
-bool
+static bool
 dhd_conf_read_wme_ac_params(dhd_pub_t *dhd, char *full_param, uint len_param)
 {
 	struct dhd_conf *conf = dhd->conf;
@@ -3905,7 +3905,7 @@ dhd_conf_read_nv_by_mac(dhd_pub_t *dhd, char *full_param, uint len_param)
 }
 #endif
 
-bool
+static bool
 dhd_conf_read_nv_by_chip(dhd_pub_t *dhd, char *full_param, uint len_param)
 {
 	int i;
@@ -3949,7 +3949,7 @@ dhd_conf_read_nv_by_chip(dhd_pub_t *dhd, char *full_param, uint len_param)
 	return true;
 }
 
-bool
+static bool
 dhd_conf_read_roam_params(dhd_pub_t *dhd, char *full_param, uint len_param)
 {
 	struct dhd_conf *conf = dhd->conf;
@@ -3998,7 +3998,7 @@ dhd_conf_read_roam_params(dhd_pub_t *dhd, char *full_param, uint len_param)
 	return true;
 }
 
-bool
+static bool
 dhd_conf_read_country(dhd_pub_t *dhd, char *full_param, uint len_param)
 {
 	struct dhd_conf *conf = dhd->conf;
@@ -4096,7 +4096,7 @@ dhd_conf_read_country(dhd_pub_t *dhd, char *full_param, uint len_param)
 	return true;
 }
 
-bool
+static bool
 dhd_conf_read_mchan_params(dhd_pub_t *dhd, char *full_param, uint len_param)
 {
 	int i;
@@ -4178,7 +4178,7 @@ dhd_conf_read_mchan_params(dhd_pub_t *dhd, char *full_param, uint len_param)
 }
 
 #ifdef PKT_FILTER_SUPPORT
-bool
+static bool
 dhd_conf_read_pkt_filter(dhd_pub_t *dhd, char *full_param, uint len_param)
 {
 	struct dhd_conf *conf = dhd->conf;
@@ -4341,7 +4341,7 @@ dhd_conf_read_dhcp_params(dhd_pub_t *dhd, char *full_param, uint len_param)
 #endif
 
 #ifdef BCMSDIO
-bool
+static bool
 dhd_conf_read_sdio_params(dhd_pub_t *dhd, char *full_param, uint len_param)
 {
 	struct dhd_conf *conf = dhd->conf;
@@ -4544,7 +4544,7 @@ dhd_conf_read_pcie_params(dhd_pub_t *dhd, char *full_param, uint len_param)
 }
 #endif
 
-bool
+static bool
 dhd_conf_read_pm_params(dhd_pub_t *dhd, char *full_param, uint len_param)
 {
 	struct dhd_conf *conf = dhd->conf;
@@ -4633,7 +4633,7 @@ bcm_str2hex(const char *p, char *ea, int size)
 }
 #endif
 
-bool
+static bool
 dhd_conf_read_others(dhd_pub_t *dhd, char *full_param, uint len_param)
 {
 	struct dhd_conf *conf = dhd->conf;
@@ -5093,7 +5093,7 @@ err:
 }
 
 #if defined(BCMSDIO) || defined(BCMPCIE)
-void
+static void
 dhd_conf_set_devid(dhd_pub_t *dhd)
 {
 	wifi_adapter_info_t *adapter = NULL;
@@ -5322,7 +5322,7 @@ dhd_conf_compat_vht(dhd_pub_t *dhd)
 }
 #endif
 
-int
+static int
 dhd_conf_compat_func(dhd_pub_t *dhd)
 {
 	const module_name_map_t *row = NULL;
@@ -5484,7 +5484,7 @@ dhd_conf_postinit_ioctls(dhd_pub_t *dhd)
 
 }
 
-void
+static void
 dhd_conf_free_preinit(dhd_pub_t *dhd)
 {
 	struct dhd_conf *conf = dhd->conf;
