@@ -74,6 +74,9 @@ int wl_escan_set_scan(struct net_device *dev, wl_scan_info_t *scan_info);
 #if defined(WL_WIRELESS_EXT)
 int wl_escan_get_scan(struct net_device *dev,
 	struct iw_request_info *info, struct iw_point *dwrq, char *extra);
+int wl_iw_handle_scanresults_ies(char **event_p, char *end,
+				 struct iw_request_info *info,
+				 wl_bss_info_v109_t *bi);
 #endif
 int wl_ext_drv_scan(struct net_device *dev, uint32 band, wl_scan_info_t *scan_info);
 int wl_escan_attach(struct net_device *dev);
