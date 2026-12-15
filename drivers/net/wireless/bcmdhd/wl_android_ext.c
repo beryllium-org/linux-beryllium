@@ -1473,7 +1473,7 @@ wl_ext_dhcpc_param(struct net_device *dev, char *data, char *command,
 }
 #endif /* IDHCP */
 
-int
+static int
 wl_ext_mkeep_alive(struct net_device *dev, char *data, char *command,
 	int total_len)
 {
@@ -2829,7 +2829,7 @@ exit:
 	return ret;
 }
 
-int
+static int
 wl_ext_conf_iovar(struct net_device *dev, char *command, int total_len)
 {
 	int ret = 0;
@@ -3062,7 +3062,7 @@ wl_construct_ctl_chanspec_list(struct net_device *dev,
 }
 
 #if defined(WL_CFG80211) || defined(WL_ESCAN)
-int
+static int
 wl_ext_get_distance(struct net_device *net, u32 band)
 {
 	u32 bw = WL_CHANSPEC_BW_20;
@@ -3394,7 +3394,7 @@ exit:
 
 #ifdef WL_CFG80211
 #define APCS_MAX_RETRY		10
-int
+static int
 wl_ext_fw_apcs(struct net_device *dev, uint32 band, wl_scan_info_t *scan_info)
 {
 	int channel = 0, chosen = 0, retry = 0, ret = 0, spect = 0;
