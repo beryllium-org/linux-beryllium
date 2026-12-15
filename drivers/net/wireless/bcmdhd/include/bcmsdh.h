@@ -85,6 +85,12 @@ struct bcmsdh_info
 };
 #endif /* defined(NDIS) && (NDISVER >= 0x0630) && defined(BCMDONGLEHOST) */
 
+int bcmsdh_register_client_driver(void);
+void bcmsdh_unregister_client_driver(void);
+#if defined(BCMLXSDMMC)
+int sdio_func_reg_notify(void *semaphore);
+void sdio_func_unreg_notify(void);
+#endif
 void *bcmsdh_probe(osl_t *osh, void *dev, void *sdioh,
 		   void *adapter_info, uint bus_type, uint bus_num,
 		   uint slot_num);
