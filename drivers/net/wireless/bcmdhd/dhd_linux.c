@@ -447,8 +447,10 @@ dhd_pub_t	*g_dhd_pub = NULL;
 #endif /* DHD_ENABLE_S2MPU */
 
 #ifdef WL_STATIC_IF
-bool dhd_is_static_ndev(dhd_pub_t *dhdp, struct net_device *ndev);
+static bool dhd_is_static_ndev(dhd_pub_t *dhdp, struct net_device *ndev);
 #endif /* WL_STATIC_IF */
+static void dhd_force_collect_socram_during_wifi_onoff(dhd_pub_t *dhdp);
+static void dhd_force_collect_init_fail_dumps(dhd_pub_t *dhdp);
 
 atomic_t exit_in_progress = ATOMIC_INIT(0);
 atomic_t reboot_in_progress = ATOMIC_INIT(-1);
@@ -3004,8 +3006,7 @@ _dhd_set_multicast_list(dhd_info_t *dhd, int ifidx)
 	}
 }
 
-int
-_dhd_set_mac_address(dhd_info_t *dhd, int ifidx, uint8 *addr, bool skip_stop)
+static int _dhd_set_mac_address(dhd_info_t *dhd, int ifidx, uint8 *addr, bool skip_stop)
 {
 	int ret;
 
@@ -5078,7 +5079,7 @@ dhd_toe_set(dhd_info_t *dhd, int ifidx, uint32 toe_ol)
 #endif /* TOE */
 
 #if defined(WL_CFG80211) && defined(NUM_SCB_MAX_PROBE)
-void dhd_set_scb_probe(dhd_pub_t *dhd)
+static void dhd_set_scb_probe(dhd_pub_t *dhd)
 {
 	wl_scb_probe_t scb_probe;
 	char iovbuf[WL_EVENTING_MASK_LEN + sizeof(wl_scb_probe_t)];
@@ -6406,7 +6407,7 @@ dhd_ctrl_tcp_limit_output_bytes(int level)
 }
 #endif /* LINUX_VERSION_CODE > 4.19.0 && DHD_TCP_LIMIT_OUTPUT */
 
-void
+static void
 dhd_force_collect_socram_during_wifi_onoff(dhd_pub_t *dhdp)
 {
 #ifdef OEM_ANDROID
@@ -6807,7 +6808,7 @@ dhd_verify_firmware_mode_change(dhd_info_t *dhd)
 }
 #endif /* WLAN_ACCEL_BOOT */
 
-void
+static void
 dhd_force_collect_init_fail_dumps(dhd_pub_t *dhdp)
 {
 #ifndef SKIP_FORCE_INIT_DUMP
@@ -7678,7 +7679,8 @@ dhd_get_ifp_by_ndev(dhd_pub_t *dhdp, struct net_device *ndev)
 	return NULL;
 }
 
-bool
+#ifdef WL_STATIC_IF
+static bool
 dhd_is_static_ndev(dhd_pub_t *dhdp, struct net_device *ndev)
 {
 	dhd_if_t *ifp = NULL;
@@ -7692,6 +7694,7 @@ dhd_is_static_ndev(dhd_pub_t *dhdp, struct net_device *ndev)
 	ifp = dhd_get_ifp_by_ndev(dhdp, ndev);
 	return (ifp && (ifp->static_if == true));
 }
+#endif /* WL_STATIC_IF */
 
 #ifdef WL_STATIC_IF
 /* In some cases, while registering I/F, the actual ifidx, bssidx and dngl_name
@@ -10302,7 +10305,7 @@ dhd_bus_start(dhd_pub_t *dhdp)
 #endif /* !BCMDBUS */
 
 #ifdef WLTDLS
-int _dhd_tdls_enable(dhd_pub_t *dhd, bool tdls_on, bool auto_on, struct ether_addr *mac)
+static int _dhd_tdls_enable(dhd_pub_t *dhd, bool tdls_on, bool auto_on, struct ether_addr *mac)
 {
 	uint32 tdls = tdls_on;
 	int ret = 0;
@@ -10745,7 +10748,7 @@ dhd_get_fw_capabilities(dhd_pub_t * dhd)
 	return 0;
 }
 
-int
+static int
 dhd_optimised_preinit_ioctls(dhd_pub_t * dhd)
 {
 	int ret = 0;
@@ -11553,7 +11556,7 @@ done:
 	return ret;
 }
 
-int
+static int
 dhd_legacy_preinit_ioctls(dhd_pub_t *dhd)
 {
 	int ret = 0;
@@ -14107,7 +14110,7 @@ fail:
 	return err;
 }
 
-void
+static void
 dhd_bus_detach(dhd_pub_t *dhdp)
 {
 	dhd_info_t *dhd;
@@ -14988,7 +14991,7 @@ static int wifi_init_thread(void *data)
 }
 #endif
 
-int rockchip_wifi_init_module_rkwifi(void)
+static int rockchip_wifi_init_module_rkwifi(void)
 {
 #ifdef CONFIG_WIFI_LOAD_DRIVER_WHEN_KERNEL_BOOTUP
 	struct task_struct *kthread = NULL;
@@ -15002,7 +15005,7 @@ int rockchip_wifi_init_module_rkwifi(void)
 	return 0;
 }
 
-void rockchip_wifi_exit_module_rkwifi(void)
+static void rockchip_wifi_exit_module_rkwifi(void)
 {
 	dhd_module_exit();
 }
@@ -17920,7 +17923,7 @@ dhd_wait_pend8021x(struct net_device *dev)
 }
 
 #if defined(BCM_ROUTER_DHD) || defined(DHD_DEBUG)
-int write_file(const char * file_name, uint32 flags, uint8 *buf, int size)
+static int write_file(const char *file_name, uint32 flags, uint8 *buf, int size)
 {
 	int ret = 0;
 	struct file *fp = NULL;
@@ -17999,7 +18002,7 @@ dhd_get_memdump_filename(struct net_device *ndev, char *memdump_path, int len, c
 	}
 }
 
-int
+static int
 write_dump_to_file(dhd_pub_t *dhd, uint8 *buf, int size, char *fname)
 {
 	int ret = 0;

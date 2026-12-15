@@ -704,10 +704,10 @@ typedef struct {
 /* ANDREY: new MACROs to start stop threads(OLD kthread API STYLE) */
 /* requires  tsk_ctl_t tsk  argument, the caller's priv data is passed in owner ptr */
 /* note this macro assumes there may be only one context waiting on thread's completion */
-#ifdef KERNEL_TIMESTAMP
 extern char *dhd_log_dump_get_timestamp(void);
-#ifdef SYSTEM_TIMESTAMP
 extern char* dhd_dbg_get_system_timestamp(void);
+#ifdef KERNEL_TIMESTAMP
+#ifdef SYSTEM_TIMESTAMP
 #define PRINTF_SYSTEM_TIME dhd_log_dump_get_timestamp(), dhd_dbg_get_system_timestamp()
 #define PERCENT_S "[%s][%s]"
 #else

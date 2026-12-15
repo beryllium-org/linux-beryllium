@@ -2976,9 +2976,7 @@ extern void dhd_sendup_log(dhd_pub_t *dhdp, void *data, int len);
 #if defined(SHOW_LOGTRACE) && defined(EWP_EDL)
 void dhd_sendup_info_buf(dhd_pub_t *dhdp, uint8 *msg);
 #endif
-#if defined(WIFI_TURNON_USE_HALINIT)
 extern int dhd_open(struct net_device *net);
-#endif /* WIFI_TURNON_USE_HALINIT */
 #if defined(LINUX) || defined(linux)
 extern int dhd_stop(struct net_device *net);
 #endif /* LINUX */
