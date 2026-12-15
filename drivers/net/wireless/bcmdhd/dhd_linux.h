@@ -536,6 +536,8 @@ do { \
 
 int dhd_wifi_platform_register_drv(void);
 void dhd_wifi_platform_unregister_drv(void);
+int dhd_wlan_init_plat_data(wifi_adapter_info_t *adapter);
+void dhd_wlan_deinit_plat_data(wifi_adapter_info_t *adapter);
 wifi_adapter_info_t* dhd_wifi_platform_attach_adapter(uint32 bus_type,
 	uint32 bus_num, uint32 slot_num, unsigned long status);
 wifi_adapter_info_t* dhd_wifi_platform_get_adapter(uint32 bus_type, uint32 bus_num,
