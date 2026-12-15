@@ -85,6 +85,15 @@ struct bcmsdh_info
 };
 #endif /* defined(NDIS) && (NDISVER >= 0x0630) && defined(BCMDONGLEHOST) */
 
+void *bcmsdh_probe(osl_t *osh, void *dev, void *sdioh,
+		   void *adapter_info, uint bus_type, uint bus_num,
+		   uint slot_num);
+int bcmsdh_remove(bcmsdh_info_t *bcmsdh);
+void *bcmsdh_get_sdioh(bcmsdh_info_t *sdh);
+#if (defined(OOB_INTR_ONLY) && defined(HW_OOB)) || defined(FORCE_WOWLAN)
+void bcmsdh_enable_hw_oob_intr(bcmsdh_info_t *sdh, bool enable);
+#endif
+
 /* Detach - freeup resources allocated in attach */
 extern int bcmsdh_detach(osl_t *osh, void *sdh);
 

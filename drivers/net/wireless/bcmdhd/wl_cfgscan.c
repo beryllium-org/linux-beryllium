@@ -138,10 +138,6 @@ static void _wl_cfgscan_cancel_scan(struct bcm_cfg80211 *cfg);
 void wl_cfg80211_stop_pno(struct bcm_cfg80211 *cfg, struct net_device *dev);
 #endif /* WL_SCHED_SCAN */
 
-#ifdef ROAM_CHANNEL_CACHE
-void print_roam_cache(struct bcm_cfg80211 *cfg);
-#endif /* ROAM_CHANNEL_CACHE */
-
 extern int passive_channel_skip;
 
 #ifdef DUAL_ESCAN_RESULT_BUFFER

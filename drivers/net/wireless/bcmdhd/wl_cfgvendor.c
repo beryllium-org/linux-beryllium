@@ -160,7 +160,7 @@ static const pr_advlog_tbl_t advlog_print_tbl[] =
 };
 #endif /* WL_CFGVENDOR_CUST_ADVLOG */
 
-static char*
+static __maybe_unused char *
 wl_get_kernel_timestamp(void)
 {
 	static char buf[32];
@@ -3181,7 +3181,7 @@ wl_cfgvendor_priv_string_handler(struct wiphy *wiphy,
 	return ret;
 }
 
-static struct net_device *
+static __maybe_unused struct net_device *
 wl_cfgvendor_get_ndev(struct bcm_cfg80211 *cfg, struct wireless_dev *wdev,
 	const char *data, unsigned long int *out_addr)
 {

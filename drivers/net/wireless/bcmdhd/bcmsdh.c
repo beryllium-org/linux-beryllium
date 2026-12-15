@@ -45,6 +45,7 @@
 #include <bcmsdbus.h>	/* common SDIO/controller interface */
 #include <sbsdio.h>	/* SDIO device core hardware definitions. */
 #include <sdio.h>	/* SDIO Device and Protocol Specs */
+#include <bcmsdh_sdmmc.h>
 
 #if defined(BT_OVER_SDIO)
 #include <dhd_bt_interface.h>
@@ -68,9 +69,6 @@ extern SDIOH_API_RC sdioh_detach(osl_t *osh, sdioh_info_t *sd);
 #endif
 
 #if defined(OOB_INTR_ONLY) && defined(HW_OOB) || defined(FORCE_WOWLAN)
-extern int
-sdioh_enable_hw_oob_intr(void *sdioh, bool enable);
-
 void
 bcmsdh_enable_hw_oob_intr(bcmsdh_info_t *sdh, bool enable)
 {

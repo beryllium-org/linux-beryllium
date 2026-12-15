@@ -636,10 +636,6 @@ static char* ncho_cmdlist[] =
 	"\0"
 };
 #endif /* WES_SUPPORT */
-#ifdef ROAM_CHANNEL_CACHE
-extern void wl_update_roamscan_cache_by_band(struct net_device *dev, int band);
-#endif /* ROAM_CHANNEL_CACHE */
-
 int wl_android_priority_roam_enable(struct net_device *dev, int mode);
 #ifdef CONFIG_SILENT_ROAM
 int wl_android_sroam_turn_on(struct net_device *dev, int mode);
