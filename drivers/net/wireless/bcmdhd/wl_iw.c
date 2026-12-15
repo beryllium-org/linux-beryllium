@@ -3643,7 +3643,7 @@ wl_iw_check_conn_fail(const wl_event_msg_t *e, char* stringBuf, uint buflen)
 #define IW_CUSTOM_MAX 256 /* size of extra buffer used for translation of events */
 #endif /* IW_CUSTOM_MAX */
 
-void
+static void
 wl_iw_event(struct net_device *dev, void *argu,
 	const wl_event_msg_t *e, void* data)
 {

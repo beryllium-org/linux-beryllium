@@ -1795,7 +1795,7 @@ _dhd_wlfc_cleanup_txq(dhd_pub_t *dhd, f_processpkt_t fn, void *arg)
 #endif /* !BCMDBUS */
 
 /** called during eg detach */
-void
+static void
 _dhd_wlfc_cleanup(dhd_pub_t *dhd, f_processpkt_t fn, void *arg)
 {
 	int i;
