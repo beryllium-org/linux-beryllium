@@ -2271,7 +2271,7 @@ wl_ext_sta_connecting(struct net_device *dev)
 	return connecting;
 }
 
-bool
+static bool
 wl_ext_sta_handshaking(struct net_device *dev)
 {
 	struct wl_if_info *cur_if = NULL;
@@ -3077,7 +3077,7 @@ wl_ext_add_sta_info(struct net_device *net, u8 *bssid)
 #endif /* WL_CFG80211 */
 
 #ifndef WL_STATIC_IF
-s32
+static s32
 wl_ext_add_del_bss(struct net_device *ndev, s32 bsscfg_idx,
 	int iftype, s32 del, u8 *addr)
 {
@@ -3838,7 +3838,7 @@ wl_iapsta_wait_event_complete(struct dhd_pub *dhd)
 	}
 }
 
-int
+static int
 wl_iapsta_suspend_resume_ap(dhd_pub_t *dhd, struct wl_if_info *cur_if,
 	int suspend)
 {
@@ -5445,7 +5445,7 @@ done:
 }
 #endif /* RXF0OVFL_REINIT_WAR */
 
-void
+static void
 wl_ext_iapsta_link(struct wl_if_info *cur_if,
 	const wl_event_msg_t *e, void *data)
 {
@@ -5574,7 +5574,7 @@ wl_ext_iapsta_ccode(struct wl_if_info *cur_if,
 	}
 }
 
-void
+static void
 wl_ext_iapsta_event(struct net_device *dev, void *argu,
 	const wl_event_msg_t *e, void *data)
 {
@@ -6314,7 +6314,7 @@ exit:
 	return ret;
 }
 
-int
+static int
 wl_ext_isam_dev_status(struct net_device *dev, ifmode_t ifmode, char prefix,
 	char *dump_buf, int dump_len)
 {
