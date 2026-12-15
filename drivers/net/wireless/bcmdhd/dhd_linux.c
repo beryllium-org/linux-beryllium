@@ -449,7 +449,7 @@ dhd_pub_t	*g_dhd_pub = NULL;
 #ifdef WL_STATIC_IF
 static bool dhd_is_static_ndev(dhd_pub_t *dhdp, struct net_device *ndev);
 #endif /* WL_STATIC_IF */
-static void dhd_force_collect_socram_during_wifi_onoff(dhd_pub_t *dhdp);
+static void __maybe_unused dhd_force_collect_socram_during_wifi_onoff(dhd_pub_t *dhdp);
 static void dhd_force_collect_init_fail_dumps(dhd_pub_t *dhdp);
 
 atomic_t exit_in_progress = ATOMIC_INIT(0);
@@ -6407,7 +6407,7 @@ dhd_ctrl_tcp_limit_output_bytes(int level)
 }
 #endif /* LINUX_VERSION_CODE > 4.19.0 && DHD_TCP_LIMIT_OUTPUT */
 
-static void
+static void __maybe_unused
 dhd_force_collect_socram_during_wifi_onoff(dhd_pub_t *dhdp)
 {
 #ifdef OEM_ANDROID
@@ -10748,7 +10748,7 @@ dhd_get_fw_capabilities(dhd_pub_t * dhd)
 	return 0;
 }
 
-static int
+static int __maybe_unused
 dhd_optimised_preinit_ioctls(dhd_pub_t * dhd)
 {
 	int ret = 0;
@@ -18002,7 +18002,7 @@ dhd_get_memdump_filename(struct net_device *ndev, char *memdump_path, int len, c
 	}
 }
 
-static int
+static int __maybe_unused
 write_dump_to_file(dhd_pub_t *dhd, uint8 *buf, int size, char *fname)
 {
 	int ret = 0;
