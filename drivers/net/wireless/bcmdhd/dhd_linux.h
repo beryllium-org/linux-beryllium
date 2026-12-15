@@ -591,6 +591,17 @@ extern void dhd_clear_del_in_progress(dhd_pub_t *dhdp, struct net_device * ndev)
 extern void dhd_net_del_flowrings_sta(dhd_pub_t * dhd, struct net_device * ndev);
 #endif /* PCIE_FULL_DONGLE */
 int dhd_get_fw_capabilities(dhd_pub_t * dhd);
+void dhd_set_packet_filter(dhd_pub_t *dhd);
+int dhd_change_mtu(dhd_pub_t *dhd, int new_mtu, int ifidx);
+int dhd_dev_init_ioctl(struct net_device *dev);
+int dhd_ioctl_entry_local(struct net_device *net, wl_ioctl_t *ioc, int cmd);
+uint8 *dhd_bssidx2bssid(dhd_pub_t *dhdp, int idx);
+int dhd_sendup(dhd_pub_t *dhdp, int ifidx, void *p);
+int net_os_wake_lock_ctrl_timeout_enable(struct net_device *dev, int val);
+void *dhd_get_conf(struct net_device *dev);
+#if defined(WL_CFG80211) && (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 0, 0))
+int32 dhd_role_to_nl80211_iftype(int32 role);
+#endif /* WL_CFG80211 && LINUX_VERSION_CODE >= KERNEL_VERSION(3, 0, 0) */
 #ifdef BCMDBUS
 int dhd_dbus_txdata(dhd_pub_t *dhdp, void *pktbuf);
 #endif
