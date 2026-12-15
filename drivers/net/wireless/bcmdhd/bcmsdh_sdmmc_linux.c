@@ -38,6 +38,7 @@
 #include <linux/mmc/sdio_ids.h>
 #include <dhd_linux.h>
 #include <bcmsdh_sdmmc.h>
+#include <bcmsdh.h>
 #include <dhd_dbg.h>
 #include <bcmdevs.h>
 
@@ -54,9 +55,6 @@
 extern void wl_cfg80211_set_parent_dev(void *dev);
 extern void sdioh_sdmmc_devintr_off(sdioh_info_t *sd);
 extern void sdioh_sdmmc_devintr_on(sdioh_info_t *sd);
-extern void* bcmsdh_probe(osl_t *osh, void *dev, void *sdioh, void *adapter_info, uint bus_type,
-	uint bus_num, uint slot_num);
-extern int bcmsdh_remove(bcmsdh_info_t *bcmsdh);
 
 int sdio_function_init(void);
 void sdio_function_cleanup(void);

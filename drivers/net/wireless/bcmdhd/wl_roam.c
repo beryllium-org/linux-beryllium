@@ -28,6 +28,7 @@
 #include <bcmutils.h>
 #ifdef WL_CFG80211
 #include <wl_cfg80211.h>
+#include <wl_cfgscan.h>
 #endif
 #include <wldev_common.h>
 #if defined(__linux__)
