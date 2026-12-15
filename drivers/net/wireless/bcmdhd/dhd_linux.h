@@ -598,6 +598,7 @@ int dhd_ioctl_entry_local(struct net_device *net, wl_ioctl_t *ioc, int cmd);
 uint8 *dhd_bssidx2bssid(dhd_pub_t *dhdp, int idx);
 int dhd_sendup(dhd_pub_t *dhdp, int ifidx, void *p);
 int net_os_wake_lock_ctrl_timeout_enable(struct net_device *dev, int val);
+int net_os_wake_lock_rx_timeout_enable(struct net_device *dev, int val);
 void *dhd_get_conf(struct net_device *dev);
 #if defined(WL_CFG80211) && (LINUX_VERSION_CODE >= KERNEL_VERSION(3, 0, 0))
 int32 dhd_role_to_nl80211_iftype(int32 role);
