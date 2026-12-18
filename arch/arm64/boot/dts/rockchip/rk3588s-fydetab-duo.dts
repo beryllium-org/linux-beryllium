@@ -164,10 +164,46 @@
 		dais = <&i2s0_8ch_p0>;
 	};
 
+	/* Nominal input and system rails as described by the board firmware. */
+	vcc_in: regulator-vcc-in {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc_in";
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-min-microvolt = <12000000>;
+		regulator-max-microvolt = <12000000>;
+	};
+
+	vcc_sysin: regulator-vcc-sysin {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc_sysin";
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-min-microvolt = <4000000>;
+		regulator-max-microvolt = <4000000>;
+		vin-supply = <&vcc_in>;
+	};
+
+	/* GPIO3_C4 enables this rail; it is not an SBS presence input. */
+	regulator-batt-in {
+		compatible = "regulator-fixed";
+		regulator-name = "batt_in";
+		regulator-always-on;
+		regulator-boot-on;
+		regulator-min-microvolt = <1100000>;
+		regulator-max-microvolt = <1100000>;
+		vin-supply = <&vcc_sysin>;
+		enable-active-high;
+		gpio = <&gpio3 RK_PC4 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&batt_in_en>;
+	};
+
 	/* The system 5 V switch is independent of the USB-C boost output. */
 	vcc5v0_sys: regulator-vcc5v0-sys {
 		compatible = "regulator-fixed";
 		regulator-name = "vcc5v0_sys";
+		vin-supply = <&vcc_in>;
 		regulator-always-on;
 		regulator-boot-on;
 		regulator-min-microvolt = <5000000>;
@@ -185,7 +221,7 @@
 		regulator-boot-on;
 		regulator-min-microvolt = <1100000>;
 		regulator-max-microvolt = <1100000>;
-		vin-supply = <&vcc5v0_sys>;
+		vin-supply = <&vcc_sysin>;
 	};
 
 	vcc_3v3_sd_s0: regulator-vcc-3v3-sd-s0 {
@@ -324,7 +360,7 @@
 		regulator-max-microvolt = <1050000>;
 		regulator-name = "vdd_cpu_big0_s0";
 		regulator-ramp-delay = <2300>;
-		vin-supply = <&vcc5v0_sys>;
+		vin-supply = <&vcc_sysin>;
 
 		regulator-state-mem {
 			regulator-off-in-suspend;
@@ -341,7 +377,7 @@
 		regulator-max-microvolt = <1050000>;
 		regulator-name = "vdd_cpu_big1_s0";
 		regulator-ramp-delay = <2300>;
-		vin-supply = <&vcc5v0_sys>;
+		vin-supply = <&vcc_sysin>;
 
 		regulator-state-mem {
 			regulator-off-in-suspend;
@@ -362,7 +398,7 @@
 		regulator-max-microvolt = <950000>;
 		regulator-name = "vdd_npu_s0";
 		regulator-ramp-delay = <2300>;
-		vin-supply = <&vcc5v0_sys>;
+		vin-supply = <&vcc_sysin>;
 
 		regulator-state-mem {
 			regulator-off-in-suspend;
@@ -411,7 +447,6 @@
 	battery: battery@b {
 		compatible = "sbs,sbs-battery";
 		reg = <0x0b>;
-		sbs,battery-detect-gpios = <&gpio3 RK_PC4 GPIO_ACTIVE_HIGH>;
 		sbs,i2c-retry-count = <100>;
 		sbs,poll-retry-count = <100>;
 	};
@@ -560,6 +595,12 @@
 };
 
 &pinctrl {
+	battery {
+		batt_in_en: batt-in-en {
+			rockchip,pins = <3 RK_PC4 RK_FUNC_GPIO &pcfg_pull_up>;
+		};
+	};
+
 	leds {
 		red_led_pin: red-led-pin {
 			rockchip,pins = <3 RK_PC1 RK_FUNC_GPIO &pcfg_pull_none>;
@@ -736,21 +777,21 @@
 		pinctrl-names = "default";
 		spi-max-frequency = <1000000>;
 
-		vcc1-supply = <&vcc5v0_sys>;
-		vcc2-supply = <&vcc5v0_sys>;
-		vcc3-supply = <&vcc5v0_sys>;
-		vcc4-supply = <&vcc5v0_sys>;
-		vcc5-supply = <&vcc5v0_sys>;
-		vcc6-supply = <&vcc5v0_sys>;
-		vcc7-supply = <&vcc5v0_sys>;
-		vcc8-supply = <&vcc5v0_sys>;
-		vcc9-supply = <&vcc5v0_sys>;
-		vcc10-supply = <&vcc5v0_sys>;
+		vcc1-supply = <&vcc_sysin>;
+		vcc2-supply = <&vcc_sysin>;
+		vcc3-supply = <&vcc_sysin>;
+		vcc4-supply = <&vcc_sysin>;
+		vcc5-supply = <&vcc_sysin>;
+		vcc6-supply = <&vcc_sysin>;
+		vcc7-supply = <&vcc_sysin>;
+		vcc8-supply = <&vcc_sysin>;
+		vcc9-supply = <&vcc_sysin>;
+		vcc10-supply = <&vcc_sysin>;
 		vcc11-supply = <&vcc_2v0_pldo_s3>;
-		vcc12-supply = <&vcc5v0_sys>;
+		vcc12-supply = <&vcc_sysin>;
 		vcc13-supply = <&vcc_1v1_nldo_s3>;
 		vcc14-supply = <&vcc_1v1_nldo_s3>;
-		vcca-supply = <&vcc5v0_sys>;
+		vcca-supply = <&vcc_sysin>;
 
 		rk806_dvs1_null: dvs1-null-pins {
 			pins = "gpio_pwrctrl1";
