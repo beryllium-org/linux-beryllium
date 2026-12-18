@@ -107,7 +107,7 @@
 			label = "hall lid sensor";
 			linux,code = <SW_LID>;
 			linux,input-type = <EV_SW>;
-			gpios = <&gpio0 RK_PD3 GPIO_ACTIVE_HIGH>;
+			gpios = <&gpio0 RK_PD3 GPIO_ACTIVE_LOW>;
 			wakeup-source;
 		};
 	};
