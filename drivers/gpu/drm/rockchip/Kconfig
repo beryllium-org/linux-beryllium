@@ -102,6 +102,8 @@ config ROCKCHIP_DW_MIPI_DSI
 
 config ROCKCHIP_DW_MIPI_DSI2
 	bool "Rockchip specific extensions for Synopsys DW MIPI DSI2"
+	select DRM_DISPLAY_HELPER
+	select DRM_DISPLAY_DSC_HELPER
 	select GENERIC_PHY_MIPI_DPHY
 	help
 	  This selects support for Rockchip SoC specific extensions
