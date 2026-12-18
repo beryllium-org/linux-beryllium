@@ -464,22 +464,16 @@
 		interrupts = <RK_PC4 IRQ_TYPE_LEVEL_LOW>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&usbc0_int>;
-		vbus-supply = <&vbus5v0_typec>;
 		wakeup-source;
 
 		usb_con: connector {
 			compatible = "usb-c-connector";
 			data-role = "dual";
 			label = "USB-C";
-			power-role = "dual";
-			try-power-role = "sink";
+			/* Powered dock only until SC8886 boost and charging are verified. */
+			power-role = "sink";
 			op-sink-microwatt = <1000000>;
-			sink-pdos =
-				<PDO_FIXED(5000, 3000, PDO_FIXED_USB_COMM)
-				 PDO_FIXED(9000, 3000, PDO_FIXED_USB_COMM)
-				 PDO_FIXED(20000, 2500, PDO_FIXED_USB_COMM)>;
-			source-pdos =
-				<PDO_FIXED(5000, 3000, PDO_FIXED_USB_COMM)>;
+			sink-pdos = <PDO_FIXED(5000, 3000, PDO_FIXED_USB_COMM | PDO_FIXED_DATA_SWAP)>;
 
 			ports {
 				#address-cells = <1>;
@@ -547,6 +541,8 @@
 		input-current-limit-microamp = <3000000>;
 		monitored-battery = <&battery_profile>;
 		power-supplies = <&usbc0>;
+		/* Leave the charger and OTG registers at their firmware settings. */
+		status = "disabled";
 
 		regulators {
 			vbus5v0_typec: vbus {
