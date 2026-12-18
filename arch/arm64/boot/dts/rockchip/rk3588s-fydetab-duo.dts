@@ -496,9 +496,36 @@
 				port@1 {
 					reg = <1>;
 					usbc0_ss: endpoint {
-						remote-endpoint =
-							<&usbdp_phy0_ss_out>;
+						remote-endpoint = <&redriver_out>;
 					};
+				};
+			};
+		};
+	};
+
+	redriver@50 {
+		compatible = "diodes,pi3dpx1207c";
+		reg = <0x50>;
+		mode-switch;
+		orientation-switch;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+
+				redriver_out: endpoint {
+					remote-endpoint = <&usbc0_ss>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+
+				redriver_in: endpoint {
+					remote-endpoint = <&usbdp_phy0_ss_out>;
 				};
 			};
 		};
@@ -1168,7 +1195,7 @@
 		port@0 {
 			reg = <0>;
 			usbdp_phy0_ss_out: endpoint {
-				remote-endpoint = <&usbc0_ss>;
+				remote-endpoint = <&redriver_in>;
 			};
 		};
 
@@ -1202,7 +1229,6 @@
 /*
  * Remaining board support:
  *  - VOP2 DSC encoding and compressed video transport through DSI2
- *  - PI3DPX1207C redriver on I2C6 at 0x50 for SuperSpeed and DisplayPort
  *  - USB-C DP altmode: the connector graph has no displayport altmode yet
  *    (needs usbdp_phy0_dp endpoints + dp0 wiring once DP bringup works)
  *  - LTE modem power sequencing (gpio3 A0/A1/A4/A5), no pcie consumer yet
