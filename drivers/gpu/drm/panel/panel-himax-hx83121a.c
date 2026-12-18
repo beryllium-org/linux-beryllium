@@ -45,6 +45,7 @@ struct panel_desc {
 	unsigned int lanes;
 	enum mipi_dsi_pixel_format format;
 	unsigned long mode_flags;
+	unsigned long hs_rate;
 	const struct drm_dsc_config *dsc_cfg;
 	const struct drm_display_mode *dsc_modes;
 	unsigned int num_dsc_modes;
@@ -58,6 +59,7 @@ struct panel_desc {
 	bool is_dual_dsi;
 	bool has_dcs_backlight;
 	bool dsc_required;
+	bool pps_before_init;
 	unsigned int reset_assert_us;
 	unsigned int reset_deassert_ms;
 };
@@ -105,6 +107,17 @@ static int himax_prepare(struct drm_panel *panel)
 
 	himax_reset(ctx);
 
+	if (ctx->desc->pps_before_init) {
+		drm_dsc_pps_payload_pack(&pps, &ctx->dsc);
+		mipi_dsi_picture_parameter_set_multi(&dsi_ctx, &pps);
+		ret = dsi_ctx.accum_err;
+		if (ret)
+			goto err_power_off;
+
+		dev_info(&dsi->dev, "DSC PPS sent before panel initialization\n");
+		mipi_dsi_msleep(&dsi_ctx, 49);
+	}
+
 	if (enable_dsc || ctx->desc->dsc_required) {
 		if (ctx->desc->init_sequence_dsc)
 			ret = ctx->desc->init_sequence_dsc(&dsi_ctx);
@@ -116,20 +129,25 @@ static int himax_prepare(struct drm_panel *panel)
 		ret = -EOPNOTSUPP;
 	}
 
-	if (ret < 0) {
-		gpiod_set_value_cansleep(ctx->reset_gpio, 1);
-		regulator_bulk_disable(ARRAY_SIZE(himax_supplies),
-				       ctx->supplies);
-		return ret;
-	}
+	if (ret < 0)
+		goto err_power_off;
 
-	if (enable_dsc || ctx->desc->dsc_required) {
+	if (dsi->dsc && !ctx->desc->pps_before_init) {
 		drm_dsc_pps_payload_pack(&pps, &ctx->dsc);
 		mipi_dsi_picture_parameter_set_multi(&dsi_ctx, &pps);
 		mipi_dsi_compression_mode_multi(&dsi_ctx, true);
 	}
 
-	return backlight_enable(ctx->backlight);
+	ret = dsi_ctx.accum_err;
+	if (!ret)
+		ret = backlight_enable(ctx->backlight);
+	if (!ret)
+		return 0;
+
+err_power_off:
+	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
+	regulator_bulk_disable(ARRAY_SIZE(himax_supplies), ctx->supplies);
+	return ret;
 }
 
 static int himax_off(struct mipi_dsi_multi_context *dsi_ctx)
@@ -699,6 +717,7 @@ static int himax_probe(struct mipi_dsi_device *dsi)
 		ctx->dsi[i]->lanes = desc->lanes;
 		ctx->dsi[i]->format = desc->format;
 		ctx->dsi[i]->mode_flags = desc->mode_flags;
+		ctx->dsi[i]->hs_rate = desc->hs_rate;
 		ctx->dsi[i]->dsc = (enable_dsc || desc->dsc_required) ?
 				   &ctx->dsc : NULL;
 		ret = devm_mipi_dsi_attach(dev, ctx->dsi[i]);
@@ -761,19 +780,8 @@ static const struct panel_desc csot_ppc357db1_4_desc = {
  * CSOT PNC357DB1 (variant used in the FydeTab Duo, RK3588S tablet).
  * Single DSI, 4 lanes, 1600x2560@60 portrait, DSC required.
  *
- * Truth source: the Fyde EDK2 firmware (edk2-rk3588, CsotDsiPanel.c), which
- * is proven on this hardware. The vendor 6.1 kernel shipped the same byte
- * stream through a hacked panel-simple; the EDK2 DSC setup decodes to a
- * valid 1600x2560 8bpp PPS with 1600x40 slices (verified byte-identical
- * against drm_dsc_pps_payload_pack output).
- *
- * The vendor DT's bogus-looking "PPS" record (type 0x0a) is exactly this
- * PPS; my init table below drops it because the driver sends it properly
- * (mipi_dsi_picture_parameter_set_multi) after the DCS init.
- *
- * WARNING: the mainline dw-mipi-dsi2 (bridge and rockchip glue) has no
- * DSC support yet, so until the host side gains it this panel will not
- * produce an image even though the panel-side config is complete.
+ * Both the firmware and the vendor kernel send the PPS before unlocking
+ * the command pages. The panel needs no separate compression command.
  *
  * Backlight is a hardware PWM on this board, handled by pwm-backlight.
  */
@@ -787,6 +795,7 @@ static const struct drm_dsc_config fydetab_pnc357db1_dsc_cfg = {
 	.bits_per_pixel = 8 << 4,
 	.pic_width = 1600,
 	.pic_height = 2560,
+	.slice_count = 1,
 	.slice_width = 1600,
 	.slice_height = 40,
 	.slice_chunk_size = 1600,
@@ -1028,7 +1037,8 @@ static const struct panel_desc fydetab_pnc357db1_desc = {
 	.lanes = 4,
 	.format = MIPI_DSI_FMT_RGB888,
 	.mode_flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_BURST |
-		      MIPI_DSI_MODE_LPM,
+		      MIPI_DSI_MODE_LPM | MIPI_DSI_MODE_NO_EOT_PACKET,
+	.hs_rate = 676000000,
 	.dsc_cfg = &fydetab_pnc357db1_dsc_cfg,
 	.dsc_modes = fydetab_pnc357db1_modes,
 	.num_dsc_modes = ARRAY_SIZE(fydetab_pnc357db1_modes),
@@ -1039,6 +1049,7 @@ static const struct panel_desc fydetab_pnc357db1_desc = {
 	.is_dual_dsi = false,
 	.has_dcs_backlight = false,
 	.dsc_required = true,
+	.pps_before_init = true,
 	.reset_assert_us = 120000,
 	.reset_deassert_ms = 120,
 };
