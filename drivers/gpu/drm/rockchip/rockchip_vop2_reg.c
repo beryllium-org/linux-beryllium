@@ -1670,9 +1670,10 @@ static unsigned long rk3588_calc_cru_cfg(struct vop2_video_port *vp, int id,
 		}
 		*dclk_out_div = dclk_rate / dclk_out_rate;
 		/*
-		 * mipi pixclk == dclk_out
+		 * mipi pixclk == dclk_out for RGB. DSC0 feeds the DSI2 IPI
+		 * at half the CDS clock without changing the scan timing.
 		 */
-		*if_pixclk_div = 1;
+		*if_pixclk_div = vcstate->dsc_encoder_mask ? 2 : 1;
 	} else if (vop2_output_if_is_dpi(id)) {
 		dclk_rate = v_pixclk;
 	}
