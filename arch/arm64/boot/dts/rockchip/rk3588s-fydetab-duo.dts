@@ -1090,11 +1090,23 @@
 	};
 };
 
+&u2phy0 {
+	status = "okay";
+};
+
 &u2phy0_otg {
 	status = "okay";
 };
 
+&u2phy2 {
+	status = "okay";
+};
+
 &u2phy2_host {
+	status = "okay";
+};
+
+&u2phy3 {
 	status = "okay";
 };
 
@@ -1189,8 +1201,8 @@
 
 /*
  * Remaining board support:
- *  - DSC support in dw-mipi-dsi2 / dw-mipi-dsi2-rockchip (the only blocker
- *    for the display; reference: EDK2 DisplayLib + rkr3 vendor dsi2 driver)
+ *  - VOP2 DSC encoding and compressed video transport through DSI2
+ *  - PI3DPX1207C redriver on I2C6 at 0x50 for SuperSpeed and DisplayPort
  *  - USB-C DP altmode: the connector graph has no displayport altmode yet
  *    (needs usbdp_phy0_dp endpoints + dp0 wiring once DP bringup works)
  *  - LTE modem power sequencing (gpio3 A0/A1/A4/A5), no pcie consumer yet
