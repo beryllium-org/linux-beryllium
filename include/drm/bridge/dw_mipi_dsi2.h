@@ -41,7 +41,7 @@ struct dw_mipi_dsi2_phy_timing {
 
 struct dw_mipi_dsi2_phy_ops {
 	int (*init)(void *priv_data);
-	void (*power_on)(void *priv_data);
+	int (*power_on)(void *priv_data);
 	void (*power_off)(void *priv_data);
 	void (*get_interface)(void *priv_data, struct dw_mipi_dsi2_phy_iface *iface);
 	int (*get_lane_mbps)(void *priv_data,

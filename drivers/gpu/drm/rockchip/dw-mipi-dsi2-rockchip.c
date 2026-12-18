@@ -97,19 +97,23 @@ static int dw_mipi_dsi2_phy_init(void *priv_data)
 	return 0;
 }
 
-static void dw_mipi_dsi2_phy_power_on(void *priv_data)
+static int dw_mipi_dsi2_phy_power_on(void *priv_data)
 {
 	struct dw_mipi_dsi2_rockchip *dsi2 = priv_data;
 	int ret;
 
-	ret = phy_set_mode(dsi2->phy, PHY_MODE_MIPI_DPHY);
-	if (ret) {
-		dev_err(dsi2->dev, "Failed to set phy mode: %d\n", ret);
-		return;
-	}
+	if (!dsi2->phy)
+		return 0;
 
-	phy_configure(dsi2->phy, &dsi2->phy_opts);
-	phy_power_on(dsi2->phy);
+	ret = phy_set_mode(dsi2->phy, PHY_MODE_MIPI_DPHY);
+	if (ret)
+		return ret;
+
+	ret = phy_configure(dsi2->phy, &dsi2->phy_opts);
+	if (ret)
+		return ret;
+
+	return phy_power_on(dsi2->phy);
 }
 
 static void dw_mipi_dsi2_phy_power_off(void *priv_data)
