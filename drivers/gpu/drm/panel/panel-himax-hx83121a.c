@@ -1007,17 +1007,17 @@ static int fydetab_pnc357db1_init_seq(struct mipi_dsi_multi_context *dsi_ctx)
 
 static const struct drm_display_mode fydetab_pnc357db1_modes[] = {
 	{
-		/* From the EDK2 panel profile: 275MHz, hbp 40 (not the
-		 * vendor-DT hbp 20), 4 hfront/hsync + 112/4/18 vertical. */
+		/* VP2 timing used by the FydeTab Duo vendor kernel. */
 		.clock = 275000,
 		.hdisplay = 1600,
 		.hsync_start = 1600 + 60,
 		.hsync_end = 1600 + 60 + 20,
-		.htotal = 1600 + 60 + 20 + 40,
+		.htotal = 1600 + 60 + 20 + 20,
 		.vdisplay = 2560,
 		.vsync_start = 2560 + 112,
 		.vsync_end = 2560 + 112 + 4,
 		.vtotal = 2560 + 112 + 4 + 18,
+		.flags = DRM_MODE_FLAG_NHSYNC | DRM_MODE_FLAG_NVSYNC,
 	},
 };
 
