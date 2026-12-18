@@ -832,7 +832,7 @@
 		};
 
 		regulators {
-			vdd_gpu_s0: vdd_gpu_mem_s0: DCDC_REG1 {
+			vdd_gpu_s0: vdd_gpu_mem_s0: dcdc-reg1 {
 				regulator-always-on;
 				regulator-boot-on;
 				regulator-enable-ramp-delay = <400>;
@@ -846,7 +846,7 @@
 				};
 			};
 
-			vdd_cpu_lit_s0: vdd_cpu_lit_mem_s0: DCDC_REG2 {
+			vdd_cpu_lit_s0: vdd_cpu_lit_mem_s0: dcdc-reg2 {
 				regulator-always-on;
 				regulator-boot-on;
 				regulator-max-microvolt = <950000>;
@@ -859,7 +859,7 @@
 				};
 			};
 
-			vdd_logic_s0: DCDC_REG3 {
+			vdd_logic_s0: dcdc-reg3 {
 				regulator-always-on;
 				regulator-boot-on;
 				regulator-max-microvolt = <750000>;
@@ -872,7 +872,7 @@
 				};
 			};
 
-			vdd_vdenc_s0: vdd_vdenc_mem_s0: DCDC_REG4 {
+			vdd_vdenc_s0: vdd_vdenc_mem_s0: dcdc-reg4 {
 				regulator-always-on;
 				regulator-boot-on;
 				regulator-init-microvolt = <750000>;
@@ -886,7 +886,7 @@
 				};
 			};
 
-			vdd_ddr_s0: DCDC_REG5 {
+			vdd_ddr_s0: dcdc-reg5 {
 				regulator-always-on;
 				regulator-boot-on;
 				regulator-max-microvolt = <850000>;
@@ -900,7 +900,7 @@
 				};
 			};
 
-			vdd2_ddr_s3: DCDC_REG6 {
+			vdd2_ddr_s3: dcdc-reg6 {
 				regulator-always-on;
 				regulator-boot-on;
 				regulator-name = "vdd2_ddr_s3";
@@ -910,7 +910,7 @@
 				};
 			};
 
-			vcc_2v0_pldo_s3: DCDC_REG7 {
+			vcc_2v0_pldo_s3: dcdc-reg7 {
 				regulator-always-on;
 				regulator-boot-on;
 				regulator-max-microvolt = <2000000>;
@@ -922,7 +922,7 @@
 				};
 			};
 
-			vcc_3v3_s3: DCDC_REG8 {
+			vcc_3v3_s3: dcdc-reg8 {
 				regulator-always-on;
 				regulator-boot-on;
 				regulator-max-microvolt = <3300000>;
@@ -935,7 +935,7 @@
 				};
 			};
 
-			vddq_ddr_s0: DCDC_REG9 {
+			vddq_ddr_s0: dcdc-reg9 {
 				regulator-always-on;
 				regulator-boot-on;
 				regulator-name = "vddq_ddr_s0";
@@ -945,7 +945,7 @@
 				};
 			};
 
-			vcc_1v8_s3: DCDC_REG10 {
+			vcc_1v8_s3: dcdc-reg10 {
 				regulator-always-on;
 				regulator-boot-on;
 				regulator-max-microvolt = <1800000>;
@@ -958,7 +958,7 @@
 				};
 			};
 
-			avcc_1v8_s0: PLDO_REG1 {
+			avcc_1v8_s0: pldo-reg1 {
 				regulator-always-on;
 				regulator-boot-on;
 				regulator-max-microvolt = <1800000>;
@@ -970,7 +970,7 @@
 				};
 			};
 
-			vcc_1v8_s0: PLDO_REG2 {
+			vcc_1v8_s0: pldo-reg2 {
 				regulator-always-on;
 				regulator-boot-on;
 				regulator-max-microvolt = <1800000>;
@@ -983,7 +983,7 @@
 				};
 			};
 
-			avdd_1v2_s0: PLDO_REG3 {
+			avdd_1v2_s0: pldo-reg3 {
 				regulator-always-on;
 				regulator-boot-on;
 				regulator-max-microvolt = <1200000>;
@@ -995,7 +995,7 @@
 				};
 			};
 
-			vcc_3v3_s0: PLDO_REG4 {
+			vcc_3v3_s0: pldo-reg4 {
 				regulator-always-on;
 				regulator-boot-on;
 				regulator-max-microvolt = <3300000>;
@@ -1007,7 +1007,7 @@
 				};
 			};
 
-			vccio_sd_s0: PLDO_REG5 {
+			vccio_sd_s0: pldo-reg5 {
 				regulator-always-on;
 				regulator-boot-on;
 				regulator-max-microvolt = <3300000>;
@@ -1019,7 +1019,7 @@
 				};
 			};
 
-			vcc_1v8_s3_pldo6: PLDO_REG6 {
+			vcc_1v8_s3_pldo6: pldo-reg6 {
 				regulator-always-on;
 				regulator-boot-on;
 				regulator-max-microvolt = <1800000>;
@@ -1032,7 +1032,7 @@
 				};
 			};
 
-			vdd_0v75_s3: NLDO_REG1 {
+			vdd_0v75_s3: nldo-reg1 {
 				regulator-always-on;
 				regulator-boot-on;
 				regulator-max-microvolt = <750000>;
@@ -1045,7 +1045,7 @@
 				};
 			};
 
-			vdd_ddr_pll_s0: NLDO_REG2 {
+			vdd_ddr_pll_s0: nldo-reg2 {
 				regulator-always-on;
 				regulator-boot-on;
 				regulator-max-microvolt = <850000>;
@@ -1058,7 +1058,7 @@
 				};
 			};
 
-			avdd_0v75_s0: NLDO_REG3 {
+			avdd_0v75_s0: nldo-reg3 {
 				regulator-always-on;
 				regulator-boot-on;
 				regulator-max-microvolt = <750000>;
@@ -1070,7 +1070,7 @@
 				};
 			};
 
-			vdd_0v85_s0: NLDO_REG4 {
+			vdd_0v85_s0: nldo-reg4 {
 				regulator-always-on;
 				regulator-boot-on;
 				regulator-max-microvolt = <850000>;
@@ -1082,7 +1082,7 @@
 				};
 			};
 
-			/* NLDO_REG5 unused on this board */
+			/* nldo-reg5 unused on this board */
 		};
 	};
 };
