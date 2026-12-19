@@ -147,6 +147,29 @@
 		startup-delay-us = <5000>;
 	};
 
+	/* Hardware I2C4 stalls on this board; the panel responds on GPIO I2C. */
+	i2c-touch {
+		compatible = "i2c-gpio";
+		#address-cells = <1>;
+		#size-cells = <0>;
+		sda-gpios = <&gpio1 RK_PA2 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		scl-gpios = <&gpio1 RK_PA3 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
+		i2c-gpio,delay-us = <5>;
+		i2c-gpio,timeout-ms = <100>;
+
+		touchscreen@48 {
+			compatible = "himax,hx83121a";
+			reg = <0x48>;
+			interrupt-parent = <&gpio1>;
+			interrupts = <RK_PB5 IRQ_TYPE_LEVEL_LOW>;
+			pinctrl-names = "default";
+			pinctrl-0 = <&touch_int &touch_rst>;
+			reset-gpios = <&gpio1 RK_PB4 GPIO_ACTIVE_LOW>;
+			touchscreen-size-x = <1600>;
+			touchscreen-size-y = <2560>;
+		};
+	};
+
 	hp_amp: headphone-amplifier {
 		compatible = "simple-audio-amplifier";
 		enable-gpios = <&gpio4 RK_PA4 GPIO_ACTIVE_HIGH>;
@@ -465,24 +488,6 @@
 		interrupts = <RK_PD3 IRQ_TYPE_LEVEL_LOW>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&gyr_int_l>;
-	};
-};
-
-&i2c4 {
-	pinctrl-names = "default";
-	pinctrl-0 = <&i2c4m3_xfer>;
-	status = "okay";
-
-	touchscreen@48 {
-		compatible = "himax,hx83121a";
-		reg = <0x48>;
-		interrupt-parent = <&gpio1>;
-		interrupts = <RK_PB5 IRQ_TYPE_LEVEL_LOW>;
-		pinctrl-names = "default";
-		pinctrl-0 = <&touch_int &touch_rst>;
-		reset-gpios = <&gpio1 RK_PB4 GPIO_ACTIVE_LOW>;
-		touchscreen-size-x = <1600>;
-		touchscreen-size-y = <2560>;
 	};
 };
 
