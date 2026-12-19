@@ -154,7 +154,7 @@
 		#size-cells = <0>;
 		sda-gpios = <&gpio1 RK_PA2 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
 		scl-gpios = <&gpio1 RK_PA3 (GPIO_ACTIVE_HIGH | GPIO_OPEN_DRAIN)>;
-		i2c-gpio,delay-us = <5>;
+		i2c-gpio,delay-us = <2>;
 		i2c-gpio,timeout-ms = <100>;
 
 		touchscreen@48 {
