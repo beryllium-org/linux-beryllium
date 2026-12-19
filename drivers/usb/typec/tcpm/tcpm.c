@@ -7134,12 +7134,20 @@ static void tcpm_pd_event_handler(struct kthread_work *work)
 		if (events & TCPM_RESET_EVENT)
 			_tcpm_pd_hard_reset(port);
 		if (events & TCPM_VBUS_EVENT) {
-			bool vbus;
+			int vbus = port->tcpc->get_vbus(port->tcpc);
 
-			vbus = port->tcpc->get_vbus(port->tcpc);
-			if (vbus) {
+			if (vbus > 0) {
 				_tcpm_pd_vbus_on(port);
-			} else {
+				/*
+				 * A fixed sink keeps Rd asserted across a VBUS
+				 * interruption. If Rp never went away, there is
+				 * no new CC edge. Sample CC again and let normal
+				 * attach debounce decide whether to reconnect.
+				 */
+				if (port->port_type == TYPEC_PORT_SNK &&
+				    port->state == SNK_UNATTACHED)
+					events |= TCPM_CC_EVENT;
+			} else if (!vbus) {
 				_tcpm_pd_vbus_off(port);
 				/*
 				 * When TCPC does not support detecting vsafe0v voltage level,
