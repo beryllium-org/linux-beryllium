@@ -2649,6 +2649,20 @@
 		status = "disabled";
 	};
 
+	pdm1: pdm@fe4c0000 {
+		compatible = "rockchip,rk3588-pdm";
+		reg = <0x0 0xfe4c0000 0x0 0x1000>;
+		clocks = <&cru MCLK_PDM1>, <&cru HCLK_PDM1>;
+		clock-names = "pdm_clk", "pdm_hclk";
+		assigned-clocks = <&cru MCLK_PDM1>;
+		assigned-clock-parents = <&cru PLL_AUPLL>;
+		dmas = <&dmac1 4>;
+		dma-names = "rx";
+		power-domains = <&power RK3588_PD_AUDIO>;
+		#sound-dai-cells = <0>;
+		status = "disabled";
+	};
+
 	spdif_tx0: spdif-tx@fe4e0000 {
 		compatible = "rockchip,rk3588-spdif", "rockchip,rk3568-spdif";
 		reg = <0x0 0xfe4e0000 0x0 0x1000>;
