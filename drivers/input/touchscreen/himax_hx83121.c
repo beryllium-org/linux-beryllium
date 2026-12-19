@@ -16,6 +16,7 @@
  */
 
 #include <linux/delay.h>
+#include <linux/devm-helpers.h>
 #include <linux/err.h>
 #include <linux/gpio/consumer.h>
 #include <linux/i2c.h>
@@ -25,8 +26,10 @@
 #include <linux/interrupt.h>
 #include <linux/kernel.h>
 #include <linux/module.h>
-#include <linux/unaligned.h>
+#include <linux/of.h>
 #include <linux/regmap.h>
+#include <linux/unaligned.h>
+#include <linux/workqueue.h>
 
 #define HIMAX_MAX_POINTS		10
 
@@ -114,9 +117,21 @@ struct himax_event {
 
 static_assert(sizeof(struct himax_event) == 56);
 
+#define HIMAX_PEN_PREFIX	16
+#define HIMAX_PEN_SIZE		12
+#define HIMAX_PEN_WINDOW	(HIMAX_PEN_PREFIX + HIMAX_PEN_SIZE)
+#define HIMAX_PEN_MAX_X		15999
+#define HIMAX_PEN_MAX_Y		25599
+#define HIMAX_PEN_MAX_PRESSURE	4095
+#define HIMAX_PEN_MAX_TILT	60
+
 struct himax_ts_data {
 	struct gpio_desc *gpiod_rst;
 	struct input_dev *input_dev;
+	struct input_dev *pen;
+	struct delayed_work pen_timeout;
+	u8 pen_tail[HIMAX_PEN_WINDOW - 1];
+	bool have_pen_tail;
 	struct i2c_client *client;
 	struct regmap *regmap;
 	struct touchscreen_properties props;
@@ -548,6 +563,140 @@ static bool himax_verify_checksum(struct himax_ts_data *ts,
 	return true;
 }
 
+static void himax_pen_release(struct input_dev *pen)
+{
+	input_report_key(pen, BTN_TOUCH, 0);
+	input_report_abs(pen, ABS_PRESSURE, 0);
+	input_report_key(pen, BTN_STYLUS, 0);
+	input_report_key(pen, BTN_STYLUS2, 0);
+	input_report_key(pen, BTN_TOOL_PEN, 0);
+	input_sync(pen);
+}
+
+static void himax_pen_timeout(struct work_struct *work)
+{
+	struct himax_ts_data *ts = container_of(to_delayed_work(work),
+					       struct himax_ts_data, pen_timeout);
+
+	himax_pen_release(ts->pen);
+}
+
+static int himax_pen_register(struct himax_ts_data *ts)
+{
+	struct device *dev = &ts->client->dev;
+	struct input_dev *pen;
+	int error;
+
+	pen = devm_input_allocate_device(dev);
+	if (!pen)
+		return -ENOMEM;
+
+	ts->pen = pen;
+	pen->name = "Himax Pen";
+	pen->id.bustype = BUS_I2C;
+	pen->id.vendor = 0x4858;
+	pen->id.product = 0x8312;
+	__set_bit(INPUT_PROP_DIRECT, pen->propbit);
+	input_set_capability(pen, EV_KEY, BTN_TOOL_PEN);
+	input_set_capability(pen, EV_KEY, BTN_TOUCH);
+	input_set_capability(pen, EV_KEY, BTN_STYLUS);
+	input_set_capability(pen, EV_KEY, BTN_STYLUS2);
+	input_set_abs_params(pen, ABS_X, 0, HIMAX_PEN_MAX_X, 0, 0);
+	input_set_abs_params(pen, ABS_Y, 0, HIMAX_PEN_MAX_Y, 0, 0);
+	input_abs_set_res(pen, ABS_X, 113);
+	input_abs_set_res(pen, ABS_Y, 113);
+	input_set_abs_params(pen, ABS_PRESSURE, 0, HIMAX_PEN_MAX_PRESSURE, 0, 0);
+	input_set_abs_params(pen, ABS_DISTANCE, 0, 1, 0, 0);
+	input_set_abs_params(pen, ABS_TILT_X, -HIMAX_PEN_MAX_TILT, HIMAX_PEN_MAX_TILT, 0, 0);
+	input_set_abs_params(pen, ABS_TILT_Y, -HIMAX_PEN_MAX_TILT, HIMAX_PEN_MAX_TILT, 0, 0);
+
+	error = input_register_device(pen);
+	if (error)
+		return error;
+
+	return devm_delayed_work_autocancel(dev, &ts->pen_timeout, himax_pen_timeout);
+}
+
+static void himax_pen_report(struct himax_ts_data *ts, const u8 *p)
+{
+	struct input_dev *pen = ts->pen;
+	bool hover = p[8] & BIT(0);
+
+	cancel_delayed_work_sync(&ts->pen_timeout);
+	if (p[0] == 0xff) {
+		himax_pen_release(pen);
+		return;
+	}
+
+	/* End the stroke at its last contact point, not at the first hover point. */
+	if (hover && test_bit(BTN_TOUCH, pen->key)) {
+		input_report_key(pen, BTN_TOUCH, 0);
+		input_report_abs(pen, ABS_PRESSURE, 0);
+		input_report_abs(pen, ABS_DISTANCE, 1);
+		input_sync(pen);
+	}
+
+	input_report_key(pen, BTN_TOOL_PEN, 1);
+	input_report_key(pen, BTN_TOUCH, !hover);
+	input_report_key(pen, BTN_STYLUS, !!(p[8] & BIT(1)));
+	input_report_key(pen, BTN_STYLUS2, !!(p[8] & BIT(2)));
+	input_report_abs(pen, ABS_X, get_unaligned_be16(p));
+	input_report_abs(pen, ABS_Y, get_unaligned_be16(p + 2));
+	input_report_abs(pen, ABS_PRESSURE, hover ? 0 : get_unaligned_be16(p + 4));
+	input_report_abs(pen, ABS_DISTANCE, hover);
+	input_report_abs(pen, ABS_TILT_X, (s8)p[6]);
+	input_report_abs(pen, ABS_TILT_Y, (s8)p[7]);
+	input_sync(pen);
+
+	/* Recover if the last proximity-out packet was lost. */
+	schedule_delayed_work(&ts->pen_timeout, msecs_to_jiffies(180));
+}
+
+/* The pen-only and proximity-out prefixes are the end of the touch record. */
+static bool himax_pen_valid(const u8 *p)
+{
+	u8 sum = 0;
+	int i;
+
+	if (p[-1] == 0x37)
+		return !memchr_inv(p - 4, 0xff, 3) && !memchr_inv(p, 0xff, 11) &&
+		       p[11] == 0x0b;
+
+	if (p[-1] != 0x28 || memchr_inv(p - HIMAX_PEN_PREFIX, 0, HIMAX_PEN_PREFIX - 1))
+		return false;
+
+	for (i = 0; i < HIMAX_PEN_SIZE; i++)
+		sum += p[i];
+
+	return !sum && get_unaligned_be16(p) <= HIMAX_PEN_MAX_X &&
+	       get_unaligned_be16(p + 2) <= HIMAX_PEN_MAX_Y &&
+	       get_unaligned_be16(p + 4) <= HIMAX_PEN_MAX_PRESSURE &&
+	       abs((int)(s8)p[6]) <= HIMAX_PEN_MAX_TILT &&
+	       abs((int)(s8)p[7]) <= HIMAX_PEN_MAX_TILT;
+}
+
+static void himax_process_pen(struct himax_ts_data *ts, const u8 *frame)
+{
+	u8 buf[HIMAX_PEN_WINDOW - 1 + HIMAX_EVENT_STACK_SIZE];
+	size_t offset = sizeof(ts->pen_tail);
+	size_t i;
+
+	/* A read can contain multiple reports or split one at any byte. */
+	if (ts->have_pen_tail)
+		memcpy(buf, ts->pen_tail, offset);
+	memcpy(buf + offset, frame, HIMAX_EVENT_STACK_SIZE);
+	i = ts->have_pen_tail ? 0 : offset;
+	for (i += HIMAX_PEN_PREFIX; i + HIMAX_PEN_SIZE <= sizeof(buf); i++) {
+		if (!himax_pen_valid(buf + i))
+			continue;
+
+		himax_pen_report(ts, buf + i);
+		i += HIMAX_PEN_SIZE - 1;
+	}
+	memcpy(ts->pen_tail, buf + HIMAX_EVENT_STACK_SIZE, offset);
+	ts->have_pen_tail = true;
+}
+
 static int himax_handle_input(struct himax_ts_data *ts)
 {
 	struct himax_event event;
@@ -563,14 +712,18 @@ static int himax_handle_input(struct himax_ts_data *ts)
 	if (error)
 		return error;
 
-	/* Drain the complete frame so its tail cannot become the next report. */
+	/* Drain the full stack even when the touch checksum is invalid. */
 	error = regmap_raw_read(ts->regmap, HIMAX_AHB_ADDR_EVENT_STACK, frame,
 				sizeof(frame));
 	if (error) {
+		ts->have_pen_tail = false;
 		dev_err(&ts->client->dev, "Failed to read input event: %d\n",
 			error);
 		return error;
 	}
+
+	if (ts->pen)
+		himax_process_pen(ts, frame);
 
 	memcpy(&event, frame, sizeof(event));
 	if (himax_verify_checksum(ts, &event))
@@ -594,6 +747,11 @@ static int himax_suspend(struct device *dev)
 	struct himax_ts_data *ts = dev_get_drvdata(dev);
 
 	disable_irq(ts->client->irq);
+	if (ts->pen) {
+		cancel_delayed_work_sync(&ts->pen_timeout);
+		himax_pen_release(ts->pen);
+		ts->have_pen_tail = false;
+	}
 
 	return 0;
 }
@@ -670,6 +828,13 @@ static int himax_probe(struct i2c_client *client)
 	error = himax_input_register(ts);
 	if (error)
 		return error;
+
+	/* The pen framing and coordinate range depend on the panel firmware. */
+	if (of_machine_is_compatible("fydeinnovations,fydetab-duo")) {
+		error = himax_pen_register(ts);
+		if (error)
+			return error;
+	}
 
 	/*
 	 * The FydeTab Duo interrupt line is level-low; the firmware
