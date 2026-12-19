@@ -18,6 +18,7 @@
 #include <drm/display/drm_dsc_helper.h>
 #include <drm/drm_mipi_dsi.h>
 #include <drm/drm_modes.h>
+#include <drm/drm_of.h>
 #include <drm/drm_panel.h>
 
 #include <video/mipi_display.h>
@@ -28,6 +29,7 @@ MODULE_PARM_DESC(enable_dsc, "enable DSC on the panel (default: false)");
 
 struct himax {
 	struct drm_panel panel;
+	enum drm_panel_orientation orientation;
 	struct mipi_dsi_device *dsi[2];
 	const struct panel_desc *desc;
 	struct drm_dsc_config dsc;
@@ -214,10 +216,16 @@ static int himax_get_modes(struct drm_panel *panel,
 	return num_modes;
 }
 
+static enum drm_panel_orientation himax_get_orientation(struct drm_panel *panel)
+{
+	return to_himax(panel)->orientation;
+}
+
 static const struct drm_panel_funcs himax_panel_funcs = {
 	.prepare = himax_prepare,
 	.unprepare = himax_unprepare,
 	.get_modes = himax_get_modes,
+	.get_orientation = himax_get_orientation,
 };
 
 static int himax_bl_update_status(struct backlight_device *bl)
@@ -648,6 +656,10 @@ static int himax_probe(struct mipi_dsi_device *dsi)
 				   DRM_MODE_CONNECTOR_DSI);
 	if (IS_ERR(ctx))
 		return PTR_ERR(ctx);
+
+	ret = drm_of_get_panel_orientation(dev->of_node, &ctx->orientation);
+	if (ret)
+		return dev_err_probe(dev, ret, "Invalid panel orientation\n");
 
 	ret = devm_regulator_bulk_get_const(&dsi->dev,
 					    ARRAY_SIZE(himax_supplies),
