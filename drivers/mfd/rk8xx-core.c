@@ -15,7 +15,6 @@
 #include <linux/mfd/rk808.h>
 #include <linux/mfd/core.h>
 #include <linux/module.h>
-#include <linux/of.h>
 #include <linux/property.h>
 #include <linux/regmap.h>
 #include <linux/reboot.h>
@@ -668,26 +667,6 @@ static const struct regmap_irq_chip rk818_irq_chip = {
 	.init_ack_masked = true,
 };
 
-static int rk806_fydetab_power_off_prepare(struct sys_off_data *data)
-{
-	struct rk808 *rk808 = data->cb_data;
-	unsigned int val;
-	int ret;
-
-	if (system_state != SYSTEM_POWER_OFF)
-		return NOTIFY_DONE;
-
-	/* Arm PWRCTRL1 before firmware takes over, but leave other mux uses alone. */
-	ret = regmap_read(rk808->regmap, RK806_SLEEP_CONFIG0, &val);
-	if (!ret && !(val & GENMASK(2, 0)))
-		ret = regmap_update_bits(rk808->regmap, RK806_SLEEP_CONFIG0,
-					 GENMASK(2, 0), PWRCTRL_POWOFF_FUN);
-	if (ret)
-		dev_warn(rk808->dev, "Failed to prepare PWRCTRL1 for power-off: %d\n", ret);
-
-	return NOTIFY_DONE;
-}
-
 static int rk808_power_off(struct sys_off_data *data)
 {
 	struct rk808 *rk808 = data->cb_data;
@@ -903,16 +882,6 @@ int rk8xx_probe(struct device *dev, int variant, unsigned int irq, struct regmap
 					     "failed to register poweroff handler\n");
 
 		switch (rk808->variant) {
-		case RK806_ID:
-			if (!of_machine_is_compatible("fydeinnovations,fydetab-duo"))
-				break;
-
-			ret = devm_register_sys_off_handler(dev, SYS_OFF_MODE_POWER_OFF_PREPARE,
-							    SYS_OFF_PRIO_DEFAULT,
-							    rk806_fydetab_power_off_prepare, rk808);
-			if (ret)
-				dev_warn(dev, "Cannot register PWRCTRL1 hook: %d\n", ret);
-			break;
 		case RK809_ID:
 		case RK817_ID:
 			ret = devm_register_sys_off_handler(dev,
