@@ -836,16 +836,17 @@ static int es8328_component_probe(struct snd_soc_component *component)
 		goto clk_fail;
 	}
 
-	/* FydeTab speakers use OUT2. Start at unity gain, not the -30 dB reset level. */
+	/* Start FydeTab headphones (OUT1) and speakers (OUT2) at 0 dB. */
 	if (of_machine_is_compatible("fydeinnovations,fydetab-duo") &&
 	    of_device_is_compatible(component->dev->of_node, "everest,es8388")) {
-		ret = regmap_update_bits(es8328->regmap, ES8328_LOUT2VOL, GENMASK(5, 0), 30);
-		if (!ret)
-			ret = regmap_update_bits(es8328->regmap, ES8328_ROUT2VOL,
-						 GENMASK(5, 0), 30);
-		if (ret) {
-			clk_disable_unprepare(es8328->clk);
-			goto clk_fail;
+		unsigned int reg;
+
+		for (reg = ES8328_LOUT1VOL; reg <= ES8328_ROUT2VOL; reg++) {
+			ret = regmap_update_bits(es8328->regmap, reg, GENMASK(5, 0), 30);
+			if (ret) {
+				clk_disable_unprepare(es8328->clk);
+				goto clk_fail;
+			}
 		}
 	}
 
