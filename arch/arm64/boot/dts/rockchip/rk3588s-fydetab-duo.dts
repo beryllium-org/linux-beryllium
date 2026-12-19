@@ -184,14 +184,20 @@
 
 	sound {
 		compatible = "simple-audio-card";
+		/* Set the TX-synchronous codec clock before simple-card samples it. */
+		assigned-clocks = <&cru CLK_I2S0_8CH_TX_SRC>,
+				  <&cru I2S0_8CH_MCLKOUT>, <&cru MCLK_I2S0_8CH_TX>;
+		assigned-clock-parents = <&cru PLL_AUPLL>, <&cru MCLK_I2S0_8CH_TX>;
+		assigned-clock-rates = <0>, <0>, <12288000>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&hp_det>;
 		simple-audio-card,name = "Fydetab Duo";
 		simple-audio-card,format = "i2s";
 		simple-audio-card,mclk-fs = <256>;
 		simple-audio-card,hp-det-gpios = <&gpio1 RK_PC0 GPIO_ACTIVE_LOW>;
+		simple-audio-card,hp-mute-pin = "Speakers";
 		simple-audio-card,aux-devs = <&hp_amp>, <&spk_amp>;
-		simple-audio-card,pin-switches = "Speakers", "Main Mic", "Headset Mic";
+		simple-audio-card,pin-switches = "Main Mic", "Headset Mic";
 		simple-audio-card,widgets =
 			"Headphone", "Headphones",
 			"Speaker", "Speakers",
@@ -618,8 +624,6 @@
 		compatible = "everest,es8388", "everest,es8328";
 		reg = <0x11>;
 		#sound-dai-cells = <0>;
-		assigned-clock-rates = <12288000>;
-		assigned-clocks = <&cru I2S0_8CH_MCLKOUT>;
 		AVDD-supply = <&vcc_3v3_s3>;
 		clocks = <&cru I2S0_8CH_MCLKOUT>;
 		DVDD-supply = <&vcc_1v8_s3>;
