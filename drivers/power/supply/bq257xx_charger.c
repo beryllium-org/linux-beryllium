@@ -9,6 +9,7 @@
 #include <linux/i2c.h>
 #include <linux/interrupt.h>
 #include <linux/mfd/bq257xx.h>
+#include <linux/mutex.h>
 #include <linux/platform_device.h>
 #include <linux/power_supply.h>
 #include <linux/property.h>
@@ -69,6 +70,8 @@ struct bq257xx_chip_info {
  * @vbat_max: maximum charge voltage (uV)
  * @ichg_max: maximum charge current (uA)
  * @vsys_min: minimum system voltage (uV)
+ * @input_lock: serialize SC8886 supplier updates and ACOK interrupts
+ * @input_stopped: ignore late supplier notifications during teardown
  */
 struct bq257xx_chg {
 	const struct bq257xx_chip_info *chip;
@@ -89,6 +92,8 @@ struct bq257xx_chg {
 	u32 vbat_max;
 	u32 ichg_max;
 	u32 vsys_min;
+	struct mutex input_lock;
+	bool input_stopped;
 };
 
 /**
@@ -643,6 +648,78 @@ static int bq25792_set_iindpm(struct bq257xx_chg *pdata, int iindpm)
 			       FIELD_PREP(BQ25792_REG06_IINDPM_MASK, reg));
 }
 
+/*
+ * The SC8886 can keep drawing from VBUS with the charge path inhibited.
+ * Use the host limit, not the autonomous input current optimizer. Leave
+ * the external current clamp and battery voltage alone. Disable boost.
+ */
+static int sc8886_set_input(struct bq257xx_chg *pdata, int ua)
+{
+	struct regmap *map = pdata->bq->regmap;
+	unsigned int limit;
+	int ret, err;
+
+	/* Still attempt the other safeguards if one register is inaccessible. */
+	ret = regmap_update_bits(map, BQ25703_CHARGE_OPTION_0,
+				 SC8886_CHRG_INHIBIT | SC8886_EN_IDPM,
+				 SC8886_CHRG_INHIBIT | SC8886_EN_IDPM);
+	err = regmap_update_bits(map, BQ25703_CHARGE_CURRENT, BQ25703_ICHG_MASK, 0);
+	ret = ret ?: err;
+	err = regmap_update_bits(map, BQ25703_CHARGE_OPTION_3,
+				 SC8886_EN_ICO_MODE | BQ25703_EN_OTG_MASK, 0);
+	ret = ret ?: err;
+
+	/* Start reducing input draw at 4.544 V on a fixed 5 V supply. */
+	limit = (4544000 - SC8886_VINDPM_OFFSET_UV) / SC8886_VINDPM_STEP_UV;
+	err = regmap_update_bits(map, BQ25703_INPUT_VOLTAGE, SC8886_VINDPM_MASK,
+				 FIELD_PREP(SC8886_VINDPM_MASK, limit));
+	ret = ret ?: err;
+
+	/* The BQ25703 encoding reserves one 50 mA step versus rkr3. */
+	err = bq25703_set_iindpm(pdata, ret ? 0 : ua);
+	return ret ?: err;
+}
+
+static int sc8886_sync_input(struct bq257xx_chg *pdata, struct power_supply *psy)
+{
+	union power_supply_propval val;
+	int ret, ua = 0;
+
+	pdata->usb_type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
+	ret = power_supply_get_property_from_supplier(psy, POWER_SUPPLY_PROP_ONLINE, &val);
+	if (ret || val.intval != 1)
+		goto apply;
+
+	ret = power_supply_get_property_from_supplier(psy, POWER_SUPPLY_PROP_USB_TYPE, &val);
+	if (ret)
+		goto apply;
+	if (val.intval != POWER_SUPPLY_USB_TYPE_C && val.intval != POWER_SUPPLY_USB_TYPE_PD &&
+	    val.intval != POWER_SUPPLY_USB_TYPE_PD_DRP)
+		goto apply;
+	pdata->usb_type = val.intval;
+
+	ret = power_supply_get_property_from_supplier(psy, POWER_SUPPLY_PROP_VOLTAGE_NOW, &val);
+	if (ret || val.intval != 5000000)
+		goto apply;
+
+	ret = power_supply_get_property_from_supplier(psy, POWER_SUPPLY_PROP_CURRENT_MAX, &val);
+	if (!ret && val.intval > 0)
+		ua = val.intval;
+
+apply:
+	/* Code zero is the minimum input limit, not an electrical disconnect. */
+	if (!ret)
+		ret = sc8886_set_input(pdata, ua);
+	if (ret) {
+		int err = sc8886_set_input(pdata, 0);
+
+		if (err)
+			dev_err_ratelimited(pdata->dev, "Cannot restore minimum input: %d\n", err);
+	}
+
+	return ret;
+}
+
 /**
  * bq25703_get_vbat() - Get the reported voltage from the battery
  * @pdata: driver platform data
@@ -1110,7 +1187,7 @@ static irqreturn_t bq257xx_irq_handler_thread(int irq, void *private)
 {
 	struct bq257xx_chg *pdata = private;
 
-	bq257xx_external_power_changed(pdata->charger);
+	power_supply_external_power_changed(pdata->charger);
 	return IRQ_HANDLED;
 }
 
@@ -1161,6 +1238,87 @@ static int bq257xx_charger_init(struct power_supply *psy)
 
 	return 0;
 }
+
+/*
+ * Bring up the SC8886 as an input limiter only. Do not expose the generic
+ * writable charging properties: they would bypass the supplier's budget.
+ */
+static int sc8886_input_init(struct power_supply *psy)
+{
+	struct bq257xx_chg *pdata = power_supply_get_drvdata(psy);
+	int ret;
+
+	mutex_init(&pdata->input_lock);
+	ret = device_property_read_u32(pdata->dev, "input-current-limit-microamp",
+				       &pdata->iindpm_max);
+	if (ret)
+		return ret;
+	if (pdata->iindpm_max < BQ25703_IINDPM_MIN_UA || pdata->iindpm_max > 3000000)
+		return -EINVAL;
+
+	return sc8886_set_input(pdata, 0);
+}
+
+static void sc8886_quiesce(void *data)
+{
+	struct bq257xx_chg *pdata = data;
+	int ret;
+
+	guard(mutex)(&pdata->input_lock);
+	pdata->input_stopped = true;
+	ret = sc8886_set_input(pdata, 0);
+	if (ret)
+		dev_err(pdata->dev, "Failed to restore minimum input: %d\n", ret);
+}
+
+static void sc8886_power_changed(struct power_supply *psy)
+{
+	struct bq257xx_chg *pdata = power_supply_get_drvdata(psy);
+	int ret;
+
+	scoped_guard(mutex, &pdata->input_lock) {
+		if (pdata->input_stopped)
+			return;
+		ret = sc8886_sync_input(pdata, psy);
+	}
+	if (ret)
+		dev_err_ratelimited(pdata->dev, "Failed to sync input limits: %d\n", ret);
+	power_supply_changed(psy);
+}
+
+static int sc8886_get_property(struct power_supply *psy, enum power_supply_property prop,
+			       union power_supply_propval *val)
+{
+	struct bq257xx_chg *pdata = power_supply_get_drvdata(psy);
+
+	guard(mutex)(&pdata->input_lock);
+	if (prop == POWER_SUPPLY_PROP_MANUFACTURER) {
+		val->strval = "Southchip";
+		return 0;
+	}
+
+	return bq257xx_get_charger_property(psy, prop, val);
+}
+
+static const enum power_supply_property sc8886_props[] = {
+	POWER_SUPPLY_PROP_MANUFACTURER,
+	POWER_SUPPLY_PROP_ONLINE,
+	POWER_SUPPLY_PROP_STATUS,
+	POWER_SUPPLY_PROP_INPUT_CURRENT_LIMIT,
+	POWER_SUPPLY_PROP_USB_TYPE,
+};
+
+static const struct power_supply_desc sc8886_supply_desc = {
+	.name = "sc8886-input",
+	.type = POWER_SUPPLY_TYPE_USB,
+	.usb_types = BIT(POWER_SUPPLY_USB_TYPE_UNKNOWN) | BIT(POWER_SUPPLY_USB_TYPE_C) |
+		     BIT(POWER_SUPPLY_USB_TYPE_PD) | BIT(POWER_SUPPLY_USB_TYPE_PD_DRP),
+	.properties = sc8886_props,
+	.num_properties = ARRAY_SIZE(sc8886_props),
+	.get_property = sc8886_get_property,
+	.external_power_changed = sc8886_power_changed,
+	.init = sc8886_input_init,
+};
 
 static const struct power_supply_desc bq257xx_power_supply_desc = {
 	.name = "bq257xx-charger",
@@ -1223,10 +1381,12 @@ static const struct bq257xx_chip_info bq25792_chip_info = {
  */
 static int bq257xx_charger_probe(struct platform_device *pdev)
 {
+	const struct power_supply_desc *desc = &bq257xx_power_supply_desc;
 	struct device *dev = &pdev->dev;
 	struct bq257xx_device *bq = dev_get_drvdata(pdev->dev.parent);
 	struct bq257xx_chg *pdata;
 	struct power_supply_config psy_cfg = { };
+	int ret;
 
 	device_set_of_node_from_dev(dev, pdev->dev.parent);
 
@@ -1238,8 +1398,10 @@ static int bq257xx_charger_probe(struct platform_device *pdev)
 	pdata->dev = dev;
 
 	switch (bq->type) {
-	case BQ25703A:
 	case SC8886:
+		desc = &sc8886_supply_desc;
+		fallthrough;
+	case BQ25703A:
 		pdata->chip = &bq25703_chip_info;
 		break;
 	case BQ25792:
@@ -1254,12 +1416,19 @@ static int bq257xx_charger_probe(struct platform_device *pdev)
 	psy_cfg.drv_data = pdata;
 	psy_cfg.fwnode = dev_fwnode(dev);
 
-	pdata->charger = devm_power_supply_register(dev,
-						    &bq257xx_power_supply_desc,
-						    &psy_cfg);
+	pdata->charger = devm_power_supply_register(dev, desc, &psy_cfg);
 	if (IS_ERR(pdata->charger))
 		return dev_err_probe(dev, PTR_ERR(pdata->charger),
 				     "Power supply register charger failed\n");
+
+	if (bq->type == SC8886) {
+		ret = devm_add_action_or_reset(dev, sc8886_quiesce, pdata);
+		if (ret)
+			return ret;
+
+		/* TCPM may have negotiated before this driver registered. */
+		power_supply_external_power_changed(pdata->charger);
+	}
 
 	if (bq->client->irq) {
 		return devm_request_threaded_irq(dev, bq->client->irq, NULL,
@@ -1284,7 +1453,10 @@ static void bq257xx_charger_shutdown(struct platform_device *pdev)
 {
 	struct bq257xx_chg *pdata = platform_get_drvdata(pdev);
 
-	pdata->chip->bq257xx_hw_shutdown(pdata);
+	if (pdata->bq->type == SC8886)
+		sc8886_quiesce(pdata);
+	else
+		pdata->chip->bq257xx_hw_shutdown(pdata);
 }
 
 static struct platform_driver bq257xx_chg_driver = {

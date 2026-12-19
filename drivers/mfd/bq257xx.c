@@ -87,6 +87,11 @@ static const struct mfd_cell cells[] = {
 	MFD_CELL_NAME("bq257xx-charger"),
 };
 
+/* The SC8886 input-only driver must not race a VBUS regulator. */
+static const struct mfd_cell sc8886_cells[] = {
+	MFD_CELL_NAME("bq257xx-charger"),
+};
+
 static int bq257xx_probe(struct i2c_client *client)
 {
 	const struct regmap_config *rcfg;
@@ -121,8 +126,12 @@ static int bq257xx_probe(struct i2c_client *client)
 
 	i2c_set_clientdata(client, ddata);
 
-	ret = devm_mfd_add_devices(&client->dev, PLATFORM_DEVID_AUTO,
-				   cells, ARRAY_SIZE(cells), NULL, 0, NULL);
+	if (ddata->type == SC8886)
+		ret = devm_mfd_add_devices(&client->dev, PLATFORM_DEVID_AUTO,
+					   sc8886_cells, ARRAY_SIZE(sc8886_cells), NULL, 0, NULL);
+	else
+		ret = devm_mfd_add_devices(&client->dev, PLATFORM_DEVID_AUTO,
+					   cells, ARRAY_SIZE(cells), NULL, 0, NULL);
 	if (ret)
 		return dev_err_probe(&client->dev, ret,
 				     "Failed to register child devices\n");

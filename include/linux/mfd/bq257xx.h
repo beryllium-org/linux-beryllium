@@ -98,6 +98,14 @@
 
 #define BQ25703_EN_OTG_MASK			BIT(12)
 
+/* SC8886 sink controls, shared with the BQ25703A register layout. */
+#define SC8886_CHRG_INHIBIT			BIT(0)
+#define SC8886_EN_IDPM				BIT(1)
+#define SC8886_EN_ICO_MODE			BIT(11)
+#define SC8886_VINDPM_MASK			GENMASK(13, 6)
+#define SC8886_VINDPM_OFFSET_UV			3200000
+#define SC8886_VINDPM_STEP_UV			64000
+
 /* SC8886 VOTG = 1.28 V + selector * 128 mV. */
 #define SC8886_OTG_VOLT_STEP_UV			128000
 #define SC8886_OTG_VOLT_MIN_REG			25
