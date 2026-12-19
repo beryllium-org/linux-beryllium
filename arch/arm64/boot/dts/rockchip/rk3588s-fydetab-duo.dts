@@ -835,7 +835,9 @@
 		interrupts = <RK_PA7 IRQ_TYPE_LEVEL_LOW>;
 		pinctrl-0 = <&pmic_pins>, <&rk806_dvs1_null>,
 			    <&rk806_dvs2_null>, <&rk806_dvs3_null>;
-		pinctrl-names = "default";
+		pinctrl-1 = <&pmic_pins>, <&rk806_dvs1_pwrdn>,
+			    <&rk806_dvs2_null>, <&rk806_dvs3_null>;
+		pinctrl-names = "default", "pmic-power-off";
 		spi-max-frequency = <1000000>;
 		system-power-controller;
 
@@ -858,6 +860,11 @@
 		rk806_dvs1_null: dvs1-null-pins {
 			pins = "gpio_pwrctrl1";
 			function = "pin_fun0";
+		};
+
+		rk806_dvs1_pwrdn: dvs1-power-off-pins {
+			pins = "gpio_pwrctrl1";
+			function = "pin_fun2";
 		};
 
 		rk806_dvs2_null: dvs2-null-pins {
