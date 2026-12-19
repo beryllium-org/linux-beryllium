@@ -58,6 +58,8 @@
  */
 #define HIMAX_AHB_CMD_INCR4		0x12
 #define HIMAX_AHB_CMD_INCR4_AUTO_INC	0x13
+/* Some HX83121A firmware clears bit 1 on readback. */
+#define HIMAX_AHB_INCR4_READBACK		0x10
 
 /* Firmware-controlled registers (accessed through the AHB bridge). */
 #define HX83121A_REG_ADDR_FW_ISR	0x9000005c
@@ -93,7 +95,6 @@
 /* Event stack size; the firmware leaves the rest clear. */
 #define HIMAX_EVENT_STACK_SIZE		128
 
-#define HIMAX_INVALID_COORD		0xffff
 /* Palm marker emitted by the firmware instead of a finger position. */
 #define HIMAX_PALM_COORD		0xfa5a
 
@@ -355,7 +356,8 @@ static int himax_fw_start(struct himax_ts_data *ts)
 		if (error)
 			return error;
 
-		if (conti == HIMAX_AHB_CMD_CONTI && incr4 == HIMAX_AHB_CMD_INCR4)
+		if (conti == HIMAX_AHB_CMD_CONTI &&
+		    (incr4 == HIMAX_AHB_CMD_INCR4 || incr4 == HIMAX_AHB_INCR4_READBACK))
 			break;
 
 		usleep_range(1000, 1100);
@@ -504,9 +506,6 @@ static void himax_process_event(struct himax_ts_data *ts,
 		u16 y = be16_to_cpu(event->points[i].y);
 		u8 w = event->majors[i];
 
-		if (x == HIMAX_INVALID_COORD || y == HIMAX_INVALID_COORD)
-			continue;
-
 		/*
 		 * The firmware signals a palm with this marker; the vendor
 		 * driver turns it into a synthetic KEY_POWER tap, which is
@@ -514,6 +513,8 @@ static void himax_process_event(struct himax_ts_data *ts,
 		 * "no touch" for that point.
 		 */
 		if (x == HIMAX_PALM_COORD && y == HIMAX_PALM_COORD)
+			continue;
+		if (x > ts->props.max_x || y > ts->props.max_y)
 			continue;
 
 		input_mt_slot(ts->input_dev, i);
@@ -547,24 +548,10 @@ static bool himax_verify_checksum(struct himax_ts_data *ts,
 	return true;
 }
 
-static void himax_flush_event_stack(struct himax_ts_data *ts)
-{
-	u8 flush[HIMAX_EVENT_STACK_SIZE - sizeof(struct himax_event)];
-
-	/*
-	 * The event stack stays valid until the whole 128-byte frame is
-	 * consumed.  On a bad checksum read the remainder so that a
-	 * level-triggered interrupt does not fire endlessly (vendor
-	 * himax_checksum_cal() clear-event path).  Burst mode is already
-	 * enabled by the event read that failed the checksum.
-	 */
-	regmap_raw_read(ts->regmap, HIMAX_AHB_ADDR_EVENT_STACK, flush,
-			sizeof(flush));
-}
-
 static int himax_handle_input(struct himax_ts_data *ts)
 {
 	struct himax_event event;
+	u8 frame[HIMAX_EVENT_STACK_SIZE];
 	int error;
 
 	/*
@@ -576,18 +563,18 @@ static int himax_handle_input(struct himax_ts_data *ts)
 	if (error)
 		return error;
 
-	error = regmap_raw_read(ts->regmap, HIMAX_AHB_ADDR_EVENT_STACK, &event,
-				sizeof(event));
+	/* Drain the complete frame so its tail cannot become the next report. */
+	error = regmap_raw_read(ts->regmap, HIMAX_AHB_ADDR_EVENT_STACK, frame,
+				sizeof(frame));
 	if (error) {
 		dev_err(&ts->client->dev, "Failed to read input event: %d\n",
 			error);
 		return error;
 	}
 
+	memcpy(&event, frame, sizeof(event));
 	if (himax_verify_checksum(ts, &event))
 		himax_process_event(ts, &event);
-	else
-		himax_flush_event_stack(ts);
 
 	return 0;
 }
