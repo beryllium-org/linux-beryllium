@@ -18,6 +18,14 @@ maintainers:
 
 allOf:
   - $ref: dai-common.yaml#
+  # RK3588 supports DMA-only capture without a controller IRQ.
+  - if:
+      properties:
+        compatible:
+          const: rockchip,rk3588-pdm
+    else:
+      required:
+        - interrupts
 
 properties:
   compatible:
@@ -27,6 +35,7 @@ properties:
       - rockchip,rk1808-pdm
       - rockchip,rk3308-pdm
       - rockchip,rk3568-pdm
+      - rockchip,rk3588-pdm
       - rockchip,rv1126-pdm
 
   reg:
@@ -79,7 +88,6 @@ properties:
 required:
   - compatible
   - reg
-  - interrupts
   - clocks
   - clock-names
   - dmas

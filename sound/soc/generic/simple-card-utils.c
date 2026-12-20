@@ -779,6 +779,7 @@ int simple_util_init_jack(struct snd_soc_card *card,
 	char prop[128];
 	char *pin_name;
 	char *gpio_name;
+	unsigned int num_pins = 1;
 	int mask;
 	int error;
 
@@ -807,8 +808,17 @@ int simple_util_init_jack(struct snd_soc_card *card,
 		if (error)
 			return error;
 
-		sjack->pin.pin		= pin_name;
-		sjack->pin.mask		= mask;
+		sjack->pins[0].pin = pin_name;
+		sjack->pins[0].mask = mask;
+
+		if (is_hp) {
+			snprintf(prop, sizeof(prop), "%shp-mute-pin", prefix);
+			if (!of_property_read_string(dev->of_node, prop, &sjack->pins[1].pin)) {
+				sjack->pins[1].mask = mask;
+				sjack->pins[1].invert = true;
+				num_pins++;
+			}
+		}
 
 		sjack->gpio.name	= gpio_name;
 		sjack->gpio.report	= mask;
@@ -816,7 +826,7 @@ int simple_util_init_jack(struct snd_soc_card *card,
 		sjack->gpio.debounce_time = 150;
 
 		snd_soc_card_jack_new_pins(card, pin_name, mask, &sjack->jack,
-					   &sjack->pin, 1);
+					   sjack->pins, num_pins);
 
 		snd_soc_jack_add_gpios(&sjack->jack, 1, &sjack->gpio);
 	}

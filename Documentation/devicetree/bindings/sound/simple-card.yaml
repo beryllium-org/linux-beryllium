@@ -148,6 +148,10 @@ definitions:
         $ref: audio-iio-aux.yaml#
 
 properties:
+  assigned-clocks: true
+  assigned-clock-parents: true
+  assigned-clock-rates: true
+
   compatible:
     contains:
       enum:
@@ -201,6 +205,12 @@ properties:
     maxItems: 1
   simple-audio-card,hp-det-gpios:
     maxItems: 1
+  simple-audio-card,hp-mute-pin:
+    $ref: /schemas/types.yaml#/definitions/string
+    description: |
+      Name of the DAPM output widget to disable while headphones are
+      detected and enable on removal. Do not list this widget in
+      simple-audio-card,pin-switches.
   simple-audio-card,mic-det-gpio:
     deprecated: true
     maxItems: 1

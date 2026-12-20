@@ -44,7 +44,7 @@ struct simple_util_data {
 
 struct simple_util_jack {
 	struct snd_soc_jack jack;
-	struct snd_soc_jack_pin pin;
+	struct snd_soc_jack_pin pins[2];
 	struct snd_soc_jack_gpio gpio;
 };
 
