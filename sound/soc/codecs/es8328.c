@@ -10,6 +10,7 @@
 #include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/module.h>
+#include <linux/of.h>
 #include <linux/pm.h>
 #include <linux/regmap.h>
 #include <linux/slab.h>
@@ -833,6 +834,20 @@ static int es8328_component_probe(struct snd_soc_component *component)
 	if (ret) {
 		dev_err(component->dev, "unable to prepare codec clk\n");
 		goto clk_fail;
+	}
+
+	/* Start FydeTab headphones (OUT1) and speakers (OUT2) at 0 dB. */
+	if (of_machine_is_compatible("fydeinnovations,fydetab-duo") &&
+	    of_device_is_compatible(component->dev->of_node, "everest,es8388")) {
+		unsigned int reg;
+
+		for (reg = ES8328_LOUT1VOL; reg <= ES8328_ROUT2VOL; reg++) {
+			ret = regmap_update_bits(es8328->regmap, reg, GENMASK(5, 0), 30);
+			if (ret) {
+				clk_disable_unprepare(es8328->clk);
+				goto clk_fail;
+			}
+		}
 	}
 
 	return 0;
