@@ -4,6 +4,8 @@
  * Copyright (C) 2020 Texas Instruments Incorporated - http://www.ti.com/
  */
 
+#include <linux/mutex.h>
+
 #define BQ25703_CHARGE_OPTION_0			0x00
 #define BQ25703_CHARGE_CURRENT			0x02
 #define BQ25703_MAX_CHARGE_VOLT			0x04
@@ -97,6 +99,28 @@
 #define BQ25703_ADC_VBAT_EN			BIT(0)
 
 #define BQ25703_EN_OTG_MASK			BIT(12)
+
+/* SC8886 sink controls, shared with the BQ25703A register layout. */
+#define SC8886_CHRG_INHIBIT			BIT(0)
+#define SC8886_EN_IDPM				BIT(1)
+#define SC8886_AUTO_WAKEUP_EN			BIT(0)
+#define SC8886_RSNS_RS2				BIT(10)
+#define SC8886_RSNS_RAC				BIT(11)
+#define SC8886_EN_EXTILIM			BIT(7)
+#define SC8886_CHARGE_VOLT_MASK			GENMASK(14, 3)
+#define SC8886_CHARGE_VOLT_STEP_UV		8000
+#define SC8886_STATUS_FAULTS			GENMASK(7, 0)
+#define SC8886_STATUS_OTG			BIT(8)
+#define SC8886_EN_ICO_MODE			BIT(11)
+#define SC8886_VINDPM_MASK			GENMASK(13, 6)
+#define SC8886_VINDPM_OFFSET_UV			3200000
+#define SC8886_VINDPM_STEP_UV			64000
+
+/* SC8886 VOTG = 1.28 V + selector * 128 mV. */
+#define SC8886_OTG_VOLT_STEP_UV			128000
+#define SC8886_OTG_VOLT_MIN_REG			25
+#define SC8886_OTG_VOLT_MIN_UV			4480000
+#define SC8886_OTG_VOLT_MAX_REG			152
 
 #define BQ25792_REG00_MIN_SYS_VOLTAGE		0x00
 #define BQ25792_REG01_CHARGE_VOLTAGE_LIMIT	0x01
@@ -521,10 +545,15 @@
 enum bq257xx_type {
 	BQ25703A = 1,
 	BQ25792,
+	SC8886,
 };
 
 struct bq257xx_device {
 	struct i2c_client *client;
 	struct regmap *regmap;
 	enum bq257xx_type type;
+	/* Serialize SC8886 charger policy and TCPM's boost regulator. */
+	struct mutex role_lock;
+	bool sourcing;
+	bool source_blocked;
 };

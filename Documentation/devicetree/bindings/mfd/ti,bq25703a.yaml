@@ -13,6 +13,7 @@ properties:
   compatible:
     oneOf:
       - enum:
+          - southchip,sc8886
           - ti,bq25703a
           - ti,bq25792
       - items:
@@ -35,9 +36,18 @@ properties:
 
   monitored-battery:
     description:
-      A minimum of constant-charge-current-max-microamp,
-      constant-charge-voltage-max-microvolt, and
-      voltage-min-design-microvolt are required.
+      Battery providing constant-charge-current-max-microamp and
+      constant-charge-voltage-max-microvolt. TI chargers also require
+      voltage-min-design-microvolt. The SC8886 uses the precharge voltage
+      threshold and battery temperature alert range to qualify fast charge.
+
+  southchip,fuel-gauge:
+    $ref: /schemas/types.yaml#/definitions/phandle
+    description: Smart Battery supplying live charging limits and status.
+
+  southchip,battery-model:
+    $ref: /schemas/types.yaml#/definitions/string
+    description: SBS DeviceName of the pack for which the charger is wired.
 
   regulators:
     type: object
@@ -79,6 +89,42 @@ properties:
 
 allOf:
   - $ref: /schemas/power/supply/power-supply.yaml#
+  - if:
+      properties:
+        compatible:
+          const: southchip,sc8886
+    then:
+      properties:
+        input-current-limit-microamp:
+          maximum: 3000000
+        regulators:
+          properties:
+            vbus:
+              properties:
+                enable-gpios:
+                  maxItems: 1
+                regulator-min-microvolt:
+                  const: 4992000
+                regulator-max-microvolt:
+                  const: 4992000
+                regulator-min-microamp:
+                  minimum: 50000
+                  multipleOf: 50000
+                  maximum: 1500000
+                regulator-max-microamp:
+                  minimum: 50000
+                  multipleOf: 50000
+                  maximum: 1500000
+              required:
+                - enable-gpios
+      required:
+        - interrupts
+        - southchip,fuel-gauge
+        - southchip,battery-model
+    else:
+      properties:
+        southchip,fuel-gauge: false
+        southchip,battery-model: false
   - if:
       properties:
         compatible:

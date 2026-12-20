@@ -148,6 +148,8 @@ properties:
       - pattern: "^mmc[0-9]+$"
         # LED is triggered by WLAN activity
       - pattern: "^phy[0-9]+(rx|tx)$"
+        # LED indicates the charging state of a named power supply
+      - pattern: "^[a-zA-Z0-9_.:-]+-charging$"
 
   led-pattern:
     description: |
