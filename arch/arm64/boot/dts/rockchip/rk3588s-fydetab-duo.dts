@@ -238,6 +238,21 @@
 		};
 	};
 
+	sound-dp {
+		compatible = "simple-audio-card";
+		simple-audio-card,name = "FydeTab Duo DP";
+		simple-audio-card,format = "i2s";
+		simple-audio-card,mclk-fs = <256>;
+
+		simple-audio-card,cpu {
+			sound-dai = <&i2s4_8ch>;
+		};
+
+		simple-audio-card,codec {
+			sound-dai = <&dp0 0>;
+		};
+	};
+
 	sound-dmic {
 		compatible = "simple-audio-card";
 		simple-audio-card,name = "Fydetab Duo DMIC";
@@ -379,6 +394,22 @@
 &cpu_b2 {
 	cpu-supply = <&vdd_cpu_big1_s0>;
 	mem-supply = <&vdd_cpu_big1_mem_s0>;
+};
+
+&dp0 {
+	status = "okay";
+};
+
+&dp0_in {
+	dp0_in_vp1: endpoint {
+		remote-endpoint = <&vp1_out_dp0>;
+	};
+};
+
+&dp0_out {
+	dp0_out_phy: endpoint {
+		remote-endpoint = <&usbdp_phy0_dp_in>;
+	};
 };
 
 &dsi0 {
@@ -555,6 +586,13 @@
 				     PDO_FIXED(15000, 3000, 0)
 				     PDO_FIXED(20000, 3250, 0)>;
 
+			altmodes {
+				displayport {
+					svid = /bits/ 16 <0xff01>;
+					vdo = <0x00001c46>;
+				};
+			};
+
 			ports {
 				#address-cells = <1>;
 				#size-cells = <0>;
@@ -571,6 +609,13 @@
 					reg = <1>;
 					usbc0_ss: endpoint {
 						remote-endpoint = <&redriver_out>;
+					};
+				};
+
+				port@2 {
+					reg = <2>;
+					usbc0_sbu: endpoint {
+						remote-endpoint = <&usbdp_phy0_dp_out>;
 					};
 				};
 			};
@@ -658,6 +703,10 @@
 		     &i2s0_sclk
 		     &i2s0_sdi0
 		     &i2s0_sdo0>;
+	status = "okay";
+};
+
+&i2s4_8ch {
 	status = "okay";
 };
 
@@ -1273,6 +1322,20 @@
 				remote-endpoint = <&usb_host0_xhci_ss>;
 			};
 		};
+
+		port@2 {
+			reg = <2>;
+			usbdp_phy0_dp_in: endpoint {
+				remote-endpoint = <&dp0_out_phy>;
+			};
+		};
+
+		port@3 {
+			reg = <3>;
+			usbdp_phy0_dp_out: endpoint {
+				remote-endpoint = <&usbc0_sbu>;
+			};
+		};
 	};
 };
 
@@ -1288,6 +1351,16 @@
 	status = "okay";
 };
 
+&vp1 {
+	#address-cells = <1>;
+	#size-cells = <0>;
+
+	vp1_out_dp0: endpoint@a {
+		reg = <ROCKCHIP_VOP2_EP_DP0>;
+		remote-endpoint = <&dp0_in_vp1>;
+	};
+};
+
 &vp2 {
 	#address-cells = <1>;
 	#size-cells = <0>;
@@ -1301,8 +1374,6 @@
 /*
  * Remaining board support:
  *  - VOP2 DSC encoding and compressed video transport through DSI2
- *  - USB-C DP altmode: the connector graph has no displayport altmode yet
- *    (needs usbdp_phy0_dp endpoints + dp0 wiring once DP bringup works)
  *  - LTE modem power sequencing (gpio3 A0/A1/A4/A5), no pcie consumer yet
  *  - fingerprint reader on spi3 (vendor microarray driver)
  *  - headset remote buttons on SARADC channel 3
