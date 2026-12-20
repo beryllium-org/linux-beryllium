@@ -130,7 +130,7 @@
 			default-state = "off";
 			function = LED_FUNCTION_CHARGING;
 			gpios = <&gpio3 RK_PC1 GPIO_ACTIVE_HIGH>;
-			linux,default-trigger = "sbs-5-000b-charging";
+			linux,default-trigger = "sc8886-input-charging";
 			retain-state-suspended;
 		};
 
