@@ -18,6 +18,7 @@
 #include <linux/platform_device.h>
 #include <linux/pm.h>
 #include <linux/property.h>
+#include <linux/reboot.h>
 #include <linux/slab.h>
 
 #include <linux/pinctrl/consumer.h>
@@ -69,6 +70,8 @@ struct rk805_pctrl_info {
 	struct rk808 *rk808;
 	struct device *dev;
 	struct pinctrl_dev *pctl;
+	struct pinctrl *pinctrl;
+	struct pinctrl_state *power_off;
 	struct gpio_chip gpio_chip;
 	struct pinctrl_desc pinctrl_desc;
 	const struct rk805_pin_function *functions;
@@ -600,6 +603,38 @@ static const struct pinctrl_desc rk805_pinctrl_desc = {
 	.owner = THIS_MODULE,
 };
 
+static int rk806_power_off_prepare(struct sys_off_data *data)
+{
+	struct rk805_pctrl_info *pci = data->cb_data;
+	int ret;
+
+	ret = pinctrl_select_state(pci->pinctrl, pci->power_off);
+	if (ret)
+		dev_warn(pci->dev, "Cannot select pmic-power-off: %d\n", ret);
+
+	return NOTIFY_DONE;
+}
+
+static int rk806_register_power_off(struct rk805_pctrl_info *pci)
+{
+	struct device *dev = pci->dev;
+
+	if (device_property_match_string(dev, "pinctrl-names", "pmic-power-off") < 0)
+		return 0;
+
+	/* Reuse the handle that claimed the PMIC's default pinmux. */
+	pci->pinctrl = devm_pinctrl_get(dev);
+	if (IS_ERR(pci->pinctrl))
+		return PTR_ERR(pci->pinctrl);
+
+	pci->power_off = pinctrl_lookup_state(pci->pinctrl, "pmic-power-off");
+	if (IS_ERR(pci->power_off))
+		return PTR_ERR(pci->power_off);
+
+	return devm_register_sys_off_handler(dev, SYS_OFF_MODE_POWER_OFF_PREPARE,
+					     SYS_OFF_PRIO_DEFAULT, rk806_power_off_prepare, pci);
+}
+
 static int rk805_pinctrl_probe(struct platform_device *pdev)
 {
 	struct rk805_pctrl_info *pci;
@@ -683,6 +718,12 @@ static int rk805_pinctrl_probe(struct platform_device *pdev)
 	if (ret < 0) {
 		dev_err(&pdev->dev, "Couldn't add gpiochip pin range\n");
 		return ret;
+	}
+
+	if (pci->rk808->variant == RK806_ID) {
+		ret = rk806_register_power_off(pci);
+		if (ret)
+			dev_warn(pci->dev, "Cannot register power-off state: %d\n", ret);
 	}
 
 	return 0;
