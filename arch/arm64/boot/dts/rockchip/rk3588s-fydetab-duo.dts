@@ -569,22 +569,25 @@
 		interrupts = <RK_PC4 IRQ_TYPE_LEVEL_LOW>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&usbc0_int>;
+		vbus-supply = <&vbus5v0_typec>;
 		wakeup-source;
 
 		usb_con: connector {
 			compatible = "usb-c-connector";
 			data-role = "dual";
 			label = "USB-C";
-			/* Powered dock only until SC8886 boost and charging are verified. */
-			power-role = "sink";
+			power-role = "dual";
+			try-power-role = "sink";
 
 			op-sink-microwatt = <1000000>;
-			sink-pdos = <PDO_FIXED(5000, 3000,
-					PDO_FIXED_USB_COMM | PDO_FIXED_DATA_SWAP)
+			sink-pdos = <PDO_FIXED(5000, 3000, PDO_FIXED_DUAL_ROLE |
+					       PDO_FIXED_USB_COMM | PDO_FIXED_DATA_SWAP)
 				     PDO_FIXED(9000, 3000, 0)
 				     PDO_FIXED(12000, 3000, 0)
 				     PDO_FIXED(15000, 3000, 0)
 				     PDO_FIXED(20000, 3250, 0)>;
+			source-pdos = <PDO_FIXED(5000, 1500, PDO_FIXED_DUAL_ROLE |
+						 PDO_FIXED_USB_COMM | PDO_FIXED_DATA_SWAP)>;
 
 			altmodes {
 				displayport {
@@ -663,6 +666,17 @@
 		southchip,fuel-gauge = <&fuel_gauge>;
 		southchip,battery-model = "317599-A1";
 		status = "okay";
+
+		regulators {
+			vbus5v0_typec: vbus {
+				regulator-name = "vbus5v0_typec";
+				enable-gpios = <&gpio4 RK_PA6 GPIO_ACTIVE_HIGH>;
+				regulator-min-microvolt = <4992000>;
+				regulator-max-microvolt = <4992000>;
+				regulator-min-microamp = <1500000>;
+				regulator-max-microamp = <1500000>;
+			};
+		};
 	};
 
 	rtc_hym8563: rtc@51 {
