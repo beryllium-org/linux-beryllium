@@ -14,6 +14,7 @@
 #include <linux/kernel.h>
 #include <linux/module.h>
 #include <linux/platform_device.h>
+#include <linux/pm_wakeup.h>
 
 static irqreturn_t pwrkey_fall_irq(int irq, void *_pwr)
 {
@@ -84,16 +85,42 @@ static int rk805_pwrkey_probe(struct platform_device *pdev)
 		return err;
 	}
 
-	platform_set_drvdata(pdev, pwr);
-	device_init_wakeup(&pdev->dev, true);
-
-	return 0;
+	return devm_device_init_wakeup(&pdev->dev);
 }
+
+static int rk805_pwrkey_set_wake(struct device *dev, bool enable)
+{
+	int irq;
+
+	if (!device_may_wakeup(dev))
+		return 0;
+
+	/* The falling edge is the press. regmap propagates wake to the PMIC IRQ. */
+	irq = platform_get_irq(to_platform_device(dev), 0);
+	if (irq < 0)
+		return irq;
+
+	return irq_set_irq_wake(irq, enable);
+}
+
+static int rk805_pwrkey_suspend(struct device *dev)
+{
+	return rk805_pwrkey_set_wake(dev, true);
+}
+
+static int rk805_pwrkey_resume(struct device *dev)
+{
+	return rk805_pwrkey_set_wake(dev, false);
+}
+
+/* Changing wake on a nested regmap IRQ may access the bus, so do it before late suspend. */
+static DEFINE_SIMPLE_DEV_PM_OPS(rk805_pwrkey_pm, rk805_pwrkey_suspend, rk805_pwrkey_resume);
 
 static struct platform_driver rk805_pwrkey_driver = {
 	.probe	= rk805_pwrkey_probe,
 	.driver	= {
 		.name = "rk805-pwrkey",
+		.pm = pm_sleep_ptr(&rk805_pwrkey_pm),
 	},
 };
 module_platform_driver(rk805_pwrkey_driver);
