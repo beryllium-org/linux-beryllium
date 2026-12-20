@@ -31,6 +31,13 @@ properties:
 
   system-power-controller: true
 
+  rockchip,suppress-wakeup-key:
+    type: boolean
+    description:
+      Treat a power key press that wakes the system from suspend as a
+      wake event only. Do not report it as a separate power key press.
+      This does not enable wakeup by itself.
+
   pinctrl-names:
     description: |
       The optional pmic-power-off state configures the PMIC pins before
