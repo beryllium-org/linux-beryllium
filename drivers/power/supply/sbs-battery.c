@@ -78,6 +78,9 @@ enum sbs_capacity_mode {
 #define MANUFACTURER_ACCESS_SLEEP	0x0011
 
 /* battery status value bits */
+#define BATTERY_OVER_CHARGED_ALARM	BIT(15)
+#define BATTERY_TERMINATE_CHARGE_ALARM	BIT(14)
+#define BATTERY_OVER_TEMP_ALARM		BIT(12)
 #define BATTERY_INITIALIZED		0x80
 #define BATTERY_DISCHARGING		0x40
 #define BATTERY_FULL_CHARGED		0x20
@@ -584,7 +587,7 @@ static int sbs_get_battery_presence_and_health(
 	if (chip->flags & SBS_FLAGS_TI_BQ20ZX5)
 		return sbs_get_ti_battery_presence_and_health(client, psp, val);
 
-	/* Dummy command; if it succeeds, battery is present. */
+	/* BatteryStatus also carries the SBS 1.1 charging alarms. */
 	ret = sbs_read_word_data(client, sbs_data[REG_STATUS].addr);
 
 	if (ret < 0) { /* battery not present*/
@@ -595,15 +598,17 @@ static int sbs_get_battery_presence_and_health(
 		return ret;
 	}
 
-	if (psp == POWER_SUPPLY_PROP_PRESENT)
+	if (psp == POWER_SUPPLY_PROP_PRESENT) {
 		val->intval = 1; /* battery present */
-	else { /* POWER_SUPPLY_PROP_HEALTH */
-		if (sbs_bat_needs_calibration(client)) {
-			val->intval = POWER_SUPPLY_HEALTH_CALIBRATION_REQUIRED;
-		} else {
-			/* SBS spec doesn't have a general health command. */
-			val->intval = POWER_SUPPLY_HEALTH_UNKNOWN;
-		}
+	} else if (ret & BATTERY_OVER_TEMP_ALARM) {
+		val->intval = POWER_SUPPLY_HEALTH_OVERHEAT;
+	} else if (ret & (BATTERY_OVER_CHARGED_ALARM | BATTERY_TERMINATE_CHARGE_ALARM)) {
+		val->intval = POWER_SUPPLY_HEALTH_UNSPEC_FAILURE;
+	} else if (sbs_bat_needs_calibration(client)) {
+		val->intval = POWER_SUPPLY_HEALTH_CALIBRATION_REQUIRED;
+	} else {
+		/* SBS spec doesn't have a general health command. */
+		val->intval = POWER_SUPPLY_HEALTH_UNKNOWN;
 	}
 
 	return 0;

@@ -8,6 +8,7 @@
 #include <linux/i2c.h>
 #include <linux/mfd/bq257xx.h>
 #include <linux/mfd/core.h>
+#include <linux/property.h>
 #include <linux/regmap.h>
 
 static const struct regmap_range bq25703_readonly_reg_ranges[] = {
@@ -87,6 +88,11 @@ static const struct mfd_cell cells[] = {
 	MFD_CELL_NAME("bq257xx-charger"),
 };
 
+/* Firmware without an OTG regulator describes a sink-only SC8886. */
+static const struct mfd_cell sc8886_cells[] = {
+	MFD_CELL_NAME("bq257xx-charger"),
+};
+
 static int bq257xx_probe(struct i2c_client *client)
 {
 	const struct regmap_config *rcfg;
@@ -99,9 +105,13 @@ static int bq257xx_probe(struct i2c_client *client)
 
 	ddata->type = (uintptr_t)i2c_get_match_data(client);
 	ddata->client = client;
+	mutex_init(&ddata->role_lock);
+	ddata->source_blocked = true;
 
 	switch (ddata->type) {
 	case BQ25703A:
+	case SC8886:
+		/* The SC8886 is register-compatible with the BQ25703A. */
 		rcfg = &bq25703_regmap_config;
 		break;
 	case BQ25792:
@@ -119,8 +129,12 @@ static int bq257xx_probe(struct i2c_client *client)
 
 	i2c_set_clientdata(client, ddata);
 
-	ret = devm_mfd_add_devices(&client->dev, PLATFORM_DEVID_AUTO,
-				   cells, ARRAY_SIZE(cells), NULL, 0, NULL);
+	if (ddata->type == SC8886 && !device_get_named_child_node_count(&client->dev, "regulators"))
+		ret = devm_mfd_add_devices(&client->dev, PLATFORM_DEVID_AUTO,
+					   sc8886_cells, ARRAY_SIZE(sc8886_cells), NULL, 0, NULL);
+	else
+		ret = devm_mfd_add_devices(&client->dev, PLATFORM_DEVID_AUTO,
+					   cells, ARRAY_SIZE(cells), NULL, 0, NULL);
 	if (ret)
 		return dev_err_probe(&client->dev, ret,
 				     "Failed to register child devices\n");
@@ -131,6 +145,7 @@ static int bq257xx_probe(struct i2c_client *client)
 static const struct i2c_device_id bq257xx_i2c_ids[] = {
 	{ "bq25703a", BQ25703A },
 	{ "bq25792", BQ25792 },
+	{ "sc8886", SC8886 },
 	{}
 };
 MODULE_DEVICE_TABLE(i2c, bq257xx_i2c_ids);
@@ -138,6 +153,8 @@ MODULE_DEVICE_TABLE(i2c, bq257xx_i2c_ids);
 static const struct of_device_id bq257xx_of_match[] = {
 	{ .compatible = "ti,bq25703a", .data = (void *)BQ25703A },
 	{ .compatible = "ti,bq25792", .data = (void *)BQ25792 },
+	/* Southchip SC8886 is register-compatible with the BQ25703A. */
+	{ .compatible = "southchip,sc8886", .data = (void *)SC8886 },
 	{}
 };
 MODULE_DEVICE_TABLE(of, bq257xx_of_match);
