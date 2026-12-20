@@ -72,6 +72,7 @@ struct sc8886_session {
 	bool inhibited;
 	bool full;
 	bool active;
+	bool fast_charge_seen;
 	bool fault;
 	bool inhibit_failed;
 	bool suspended;
@@ -703,6 +704,7 @@ static int sc8886_inhibit(struct bq257xx_chg *pdata)
 	int ret, err;
 
 	pdata->session.active = false;
+	pdata->session.fast_charge_seen = false;
 	ret = regmap_set_bits(map, BQ25703_CHARGE_OPTION_0,
 			      SC8886_CHRG_INHIBIT | SC8886_EN_IDPM);
 	err = regmap_clear_bits(map, BQ25703_CHARGE_CURRENT, BQ25703_ICHG_MASK);
@@ -1439,6 +1441,7 @@ static int sc8886_check_session(struct bq257xx_chg *pdata)
 	struct power_supply *psy = pdata->charger;
 	struct power_supply *bat;
 	union power_supply_propval val;
+	unsigned int status;
 	int ret, ua, max_ua;
 
 	/* Look up the gauge only on demand: it depends on this supply at probe. */
@@ -1476,11 +1479,16 @@ static int sc8886_check_session(struct bq257xx_chg *pdata)
 				    SC8886_EN_EXTILIM);
 	ret = ret ?: sc8886_expect(map, BQ25703_CHARGE_OPTION_3,
 				    BQ25703_EN_OTG_MASK | SC8886_EN_ICO_MODE | BIT(15), 0);
-	ret = ret ?: sc8886_expect(map, BQ25703_CHARGER_STATUS,
-				    BQ25703_STS_AC_STAT | SC8886_STATUS_FAULTS |
-				    SC8886_STATUS_OTG | BQ25703_STS_IN_PCHRG,
-				    BQ25703_STS_AC_STAT);
-	return ret;
+	ret = ret ?: regmap_read(map, BQ25703_CHARGER_STATUS, &status);
+	if (ret)
+		return ret;
+	if (!(status & BQ25703_STS_AC_STAT) ||
+	    (status & (SC8886_STATUS_FAULTS | SC8886_STATUS_OTG | BQ25703_STS_IN_PCHRG)))
+		return -EIO;
+
+	/* The hardware may enter fast charge after the session starts. */
+	s->fast_charge_seen = status & BQ25703_STS_IN_FCHRG;
+	return 0;
 }
 
 static int sc8886_check_settings(struct bq257xx_chg *pdata, bool inhibited)
@@ -1537,7 +1545,7 @@ static void sc8886_monitor(struct work_struct *work)
 	struct sc8886_session *s = container_of(to_delayed_work(work), struct sc8886_session,
 					       monitor);
 	struct bq257xx_chg *pdata = container_of(s, struct bq257xx_chg, session);
-	bool was_active;
+	bool was_active, was_charging;
 	int ret;
 
 	guard(mutex)(&pdata->bq->role_lock);
@@ -1551,6 +1559,7 @@ static void sc8886_monitor(struct work_struct *work)
 		return;
 
 	was_active = s->active;
+	was_charging = s->fast_charge_seen;
 	if (!was_active) {
 		if (s->fault)
 			return;
@@ -1594,7 +1603,7 @@ fault:
 	sc8886_inhibit(pdata);
 	dev_warn_ratelimited(pdata->dev, "Charging inhibited: %pe\n", ERR_PTR(ret));
 notify:
-	if (was_active != s->active)
+	if (was_active != s->active || was_charging != s->fast_charge_seen)
 		power_supply_changed(pdata->charger);
 }
 
