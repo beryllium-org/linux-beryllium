@@ -713,7 +713,7 @@ static void brcmf_pcie_reset_device(struct brcmf_pciedev_info *devinfo)
 }
 
 
-static void brcmf_pcie_attach(struct brcmf_pciedev_info *devinfo)
+static void brcmf_pcie_setup_bar1(struct brcmf_pciedev_info *devinfo)
 {
 	u32 config;
 
@@ -722,8 +722,6 @@ static void brcmf_pcie_attach(struct brcmf_pciedev_info *devinfo)
 	brcmf_pcie_write_reg32(devinfo, BRCMF_PCIE_PCIE2REG_CONFIGADDR, 0x4e0);
 	config = brcmf_pcie_read_reg32(devinfo, BRCMF_PCIE_PCIE2REG_CONFIGDATA);
 	brcmf_pcie_write_reg32(devinfo, BRCMF_PCIE_PCIE2REG_CONFIGDATA, config);
-
-	device_wakeup_enable(&devinfo->pdev->dev);
 }
 
 
@@ -1713,7 +1711,6 @@ static int brcmf_pcie_download_fw_nvram(struct brcmf_pciedev_info *devinfo,
 		    (void *)fw->data, fw->size);
 
 	resetintr = get_unaligned_le32(fw->data);
-	release_firmware(fw);
 
 	/* reset last 4 bytes of RAM address. to be used for shared
 	 * area. This identifies when FW is running
@@ -1725,7 +1722,6 @@ static int brcmf_pcie_download_fw_nvram(struct brcmf_pciedev_info *devinfo,
 		address = devinfo->ci->rambase + devinfo->ci->ramsize -
 			  nvram_len;
 		memcpy_toio(devinfo->tcm + address, nvram, nvram_len);
-		brcmf_fw_nvram_free(nvram);
 
 		if (devinfo->fwseed) {
 			size_t rand_len = BRCMF_RANDOM_SEED_LENGTH;
@@ -1769,10 +1765,9 @@ static int brcmf_pcie_download_fw_nvram(struct brcmf_pciedev_info *devinfo,
 						       4);
 		loop_counter--;
 	}
-	if (sharedram_addr == sharedram_addr_written) {
-		brcmf_err(bus, "FW failed to initialize\n");
-		return -ENODEV;
-	}
+	if (sharedram_addr == sharedram_addr_written)
+		return -ETIMEDOUT;
+
 	if (sharedram_addr < devinfo->ci->rambase ||
 	    sharedram_addr >= devinfo->ci->rambase + devinfo->ci->ramsize) {
 		brcmf_err(bus, "Invalid shared RAM address 0x%08x\n",
@@ -2156,7 +2151,8 @@ static void brcmf_pcie_setup(struct device *dev, int ret,
 	if (ret)
 		goto fail;
 
-	brcmf_pcie_attach(devinfo);
+	brcmf_pcie_setup_bar1(devinfo);
+	device_wakeup_enable(dev);
 
 	fw = fwreq->items[BRCMF_PCIE_FW_CODE].binary;
 	nvram = fwreq->items[BRCMF_PCIE_FW_NVRAM].nv_data.data;
@@ -2181,6 +2177,20 @@ static void brcmf_pcie_setup(struct device *dev, int ret,
 	brcmf_pcie_adjust_ramsize(devinfo, (u8 *)fw->data, fw->size);
 
 	ret = brcmf_pcie_download_fw_nvram(devinfo, fw, nvram, nvram_len);
+	if (ret == -ETIMEDOUT && devinfo->ci->chip == BRCM_CC_43752_CHIP_ID) {
+		dev_warn(dev, "FW startup timed out, resetting BCM43752 and retrying once\n");
+
+		/* Repeat the chip attach reset before overwriting firmware RAM. */
+		brcmf_chip_set_passive(devinfo->ci);
+		brcmf_pcie_buscore_reset(devinfo, devinfo->ci);
+		brcmf_chip_set_passive(devinfo->ci);
+		brcmf_pcie_setup_bar1(devinfo);
+		ret = brcmf_pcie_download_fw_nvram(devinfo, fw, nvram, nvram_len);
+	}
+	release_firmware(fw);
+	brcmf_fw_nvram_free(nvram);
+	if (ret == -ETIMEDOUT)
+		brcmf_err(bus, "FW failed to initialize\n");
 	if (ret)
 		goto fail;
 
