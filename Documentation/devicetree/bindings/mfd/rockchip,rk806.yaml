@@ -31,6 +31,19 @@ properties:
 
   system-power-controller: true
 
+  pinctrl-names:
+    description: |
+      The optional pmic-power-off state configures the PMIC pins before
+      firmware powers down the system. Select pin_fun2 on the PWRCTRL
+      input wired to the board's power-down signal. Keep the normal
+      operating configuration in the default state.
+    if:
+      contains:
+        const: pmic-power-off
+    then:
+      contains:
+        const: default
+
   rockchip,reset-mode:
     $ref: /schemas/types.yaml#/definitions/uint32
     enum: [0, 1, 2]
