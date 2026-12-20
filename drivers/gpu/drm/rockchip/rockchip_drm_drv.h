@@ -9,6 +9,7 @@
 #ifndef _ROCKCHIP_DRM_DRV_H
 #define _ROCKCHIP_DRM_DRV_H
 
+#include <drm/display/drm_dsc.h>
 #include <drm/drm_atomic_helper.h>
 #include <drm/drm_gem.h>
 
@@ -63,6 +64,9 @@ struct rockchip_crtc_state {
 	u32 bus_flags;
 	int color_space;
 	bool frl_enabled;
+	/* The encoder owning this PPS, or zero for uncompressed output. */
+	u32 dsc_encoder_mask;
+	struct drm_dsc_picture_parameter_set dsc_pps;
 };
 #define to_rockchip_crtc_state(s) \
 		container_of(s, struct rockchip_crtc_state, base)

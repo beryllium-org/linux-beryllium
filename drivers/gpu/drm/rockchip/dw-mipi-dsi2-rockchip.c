@@ -20,6 +20,7 @@
 #include <linux/phy/phy.h>
 
 #include <drm/bridge/dw_mipi_dsi2.h>
+#include <drm/display/drm_dsc_helper.h>
 #include <drm/drm_mipi_dsi.h>
 #include <drm/drm_of.h>
 
@@ -49,11 +50,14 @@ enum grf_reg_fields {
 #define IPI_DEPTH_6_BITS		0x03
 #define IPI_DEPTH_8_BITS		0x05
 #define IPI_DEPTH_10_BITS		0x06
+#define IPI_FORMAT_RGB			0x00
+#define IPI_FORMAT_DSC			0x0b
 
 struct rockchip_dw_dsi2_chip_data {
 	u32 reg;
 	const struct dsigrf_reg *grf_regs;
 	unsigned long long max_bit_rate_per_lane;
+	bool has_dsc0;
 };
 
 struct dw_mipi_dsi2_rockchip {
@@ -63,6 +67,8 @@ struct dw_mipi_dsi2_rockchip {
 
 	unsigned int lane_mbps; /* per lane */
 	u32 format;
+	unsigned long dsc_hs_rate;
+	struct drm_dsc_picture_parameter_set pps;
 
 	struct regmap *grf_regmap;
 	struct phy *phy;
@@ -97,19 +103,34 @@ static int dw_mipi_dsi2_phy_init(void *priv_data)
 	return 0;
 }
 
-static void dw_mipi_dsi2_phy_power_on(void *priv_data)
+static int dw_mipi_dsi2_phy_power_on(void *priv_data)
 {
 	struct dw_mipi_dsi2_rockchip *dsi2 = priv_data;
+	struct phy_configure_opts_mipi_dphy *cfg = &dsi2->phy_opts.mipi_dphy;
 	int ret;
 
+	if (!dsi2->phy)
+		return 0;
+
 	ret = phy_set_mode(dsi2->phy, PHY_MODE_MIPI_DPHY);
-	if (ret) {
-		dev_err(dsi2->dev, "Failed to set phy mode: %d\n", ret);
-		return;
+	if (ret)
+		return ret;
+
+	ret = phy_configure(dsi2->phy, &dsi2->phy_opts);
+	if (ret)
+		return ret;
+
+	if (dsi2->dsc_hs_rate && cfg->hs_clk_rate != dsi2->dsc_hs_rate) {
+		dev_err(dsi2->dev, "DSC PHY rate %lu, expected %lu Hz\n",
+			cfg->hs_clk_rate, dsi2->dsc_hs_rate);
+		return -ERANGE;
 	}
 
-	phy_configure(dsi2->phy, &dsi2->phy_opts);
-	phy_power_on(dsi2->phy);
+	ret = phy_power_on(dsi2->phy);
+	if (!ret && dsi2->dsc_hs_rate)
+		dev_info(dsi2->dev, "DSC: %u lanes at %lu Hz\n", cfg->lanes, cfg->hs_clk_rate);
+
+	return ret;
 }
 
 static void dw_mipi_dsi2_phy_power_off(void *priv_data)
@@ -127,11 +148,21 @@ dw_mipi_dsi2_get_lane_mbps(void *priv_data, const struct drm_display_mode *mode,
 	struct dw_mipi_dsi2_rockchip *dsi2 = priv_data;
 	u64 max_lane_rate, target_phyclk;
 	unsigned int lane_rate_kbps;
-	int bpp;
+	int bpp, ret;
+
+	if (dsi2->dsc_hs_rate) {
+		ret = phy_mipi_dphy_get_default_config_for_hsclk(dsi2->dsc_hs_rate, lanes,
+								 &dsi2->phy_opts.mipi_dphy);
+		if (ret)
+			return ret;
+
+		dsi2->lane_mbps = dsi2->dsc_hs_rate / USEC_PER_SEC;
+		*lane_mbps = dsi2->lane_mbps;
+		return 0;
+	}
 
 	max_lane_rate = dsi2->cdata->max_bit_rate_per_lane;
 
-	dsi2->format = format;
 	bpp = mipi_dsi_pixel_format_to_bpp(format);
 	if (bpp < 0) {
 		dev_err(dsi2->dev, "failed to get bpp for pixel format %d\n", format);
@@ -184,6 +215,15 @@ dw_mipi_dsi2_phy_get_timing(void *priv_data, unsigned int lane_mbps,
 
 	hstx_clk = DIV_ROUND_CLOSEST_ULL(dsi2->lane_mbps * USEC_PER_SEC, 16);
 
+	/* Convert the DSC link timings directly to Q16 HSTX cycles. */
+	if (dsi2->dsc_hs_rate) {
+		tmp = cfg->lpx + cfg->hs_prepare + cfg->hs_zero;
+		timing->data_lp2hs = DIV64_U64_ROUND_UP((tmp * hstx_clk) << 16, PSEC_PER_SEC);
+		tmp = cfg->hs_trail + cfg->hs_exit;
+		timing->data_hs2lp = DIV64_U64_ROUND_UP((tmp * hstx_clk) << 16, PSEC_PER_SEC);
+		return 0;
+	}
+
 	ui = ALIGN(PSEC_PER_SEC, hstx_clk);
 	do_div(ui, hstx_clk);
 
@@ -233,6 +273,9 @@ static void dw_mipi_dsi2_encoder_atomic_enable(struct drm_encoder *encoder,
 	}
 
 	grf_field_write(dsi2, IPI_COLOR_DEPTH, color_depth);
+	if (dsi2->cdata->has_dsc0)
+		grf_field_write(dsi2, IPI_FORMAT,
+				dsi2->dsc_hs_rate ? IPI_FORMAT_DSC : IPI_FORMAT_RGB);
 }
 
 static int
@@ -244,6 +287,22 @@ dw_mipi_dsi2_encoder_atomic_check(struct drm_encoder *encoder,
 	struct dw_mipi_dsi2_rockchip *dsi2 = to_dsi2(encoder);
 	struct drm_connector *connector = conn_state->connector;
 	struct drm_display_info *info = &connector->display_info;
+	const struct drm_display_mode *mode = &crtc_state->adjusted_mode;
+
+	if (dsi2->dsc_hs_rate) {
+		/* One RGB slice and a single video-mode link, no cloning. */
+		if (crtc_state->encoder_mask != drm_encoder_mask(encoder) ||
+		    mode->hdisplay != be16_to_cpu(dsi2->pps.pic_width) ||
+		    mode->vdisplay != be16_to_cpu(dsi2->pps.pic_height) ||
+		    mode->flags & (DRM_MODE_FLAG_INTERLACE | DRM_MODE_FLAG_DBLSCAN) ||
+		    (u64)mode->clock * 1000 * 8 * 10 > (u64)dsi2->dsc_hs_rate * 4 * 9)
+			return -EINVAL;
+
+		s->dsc_pps = dsi2->pps;
+		s->dsc_encoder_mask = drm_encoder_mask(encoder);
+	} else {
+		s->dsc_encoder_mask = 0;
+	}
 
 	switch (dsi2->format) {
 	case MIPI_DSI_FMT_RGB666:
@@ -338,11 +397,50 @@ static const struct component_ops dw_mipi_dsi2_rockchip_ops = {
 	.unbind	= dw_mipi_dsi2_rockchip_unbind,
 };
 
+static int dw_mipi_dsi2_check_dsc(struct dw_mipi_dsi2_rockchip *dsi2,
+				  const struct mipi_dsi_device *device)
+{
+	const struct drm_dsc_config *dsc = device->dsc;
+	unsigned long flags = MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_BURST |
+			      MIPI_DSI_MODE_LPM | MIPI_DSI_MODE_NO_EOT_PACKET;
+
+	/* RK3588 DSC0: single slice, one pixel per clock, 8 bpp. */
+	if (!dsi2->cdata->has_dsc0 || !dsi2->phy || device->lanes != 4 ||
+	    device->format != MIPI_DSI_FMT_RGB888 || device->mode_flags != flags ||
+	    dsc->dsc_version_major != 1 || dsc->dsc_version_minor != 1 ||
+	    dsc->bits_per_component != 8 || dsc->bits_per_pixel != (8 << 4) ||
+	    !dsc->convert_rgb || dsc->simple_422 || dsc->native_422 ||
+	    dsc->native_420 || dsc->vbr_enable || dsc->line_buf_depth != 9 ||
+	    dsc->slice_count != 1 || dsc->slice_width != 1600 ||
+	    dsc->slice_height != 40 || dsc->slice_chunk_size != dsc->slice_width ||
+	    dsc->pic_width != dsc->slice_width || dsc->pic_height != 2560)
+		return -EOPNOTSUPP;
+
+	/* The PHY and host must agree on the validated burst rate. */
+	if (device->hs_rate != 676000000 ||
+	    device->hs_rate / 1000 > dsi2->cdata->max_bit_rate_per_lane)
+		return -ERANGE;
+
+	return 0;
+}
+
 static int dw_mipi_dsi2_rockchip_host_attach(void *priv_data,
 					     struct mipi_dsi_device *device)
 {
 	struct dw_mipi_dsi2_rockchip *dsi2 = priv_data;
 	int ret;
+
+	/* Registering the component may check the initial mode immediately. */
+	dsi2->format = device->format;
+	dsi2->dsc_hs_rate = 0;
+	if (device->dsc) {
+		ret = dw_mipi_dsi2_check_dsc(dsi2, device);
+		if (ret)
+			return dev_err_probe(dsi2->dev, ret, "Unsupported DSC link\n");
+
+		drm_dsc_pps_payload_pack(&dsi2->pps, device->dsc);
+		dsi2->dsc_hs_rate = device->hs_rate;
+	}
 
 	ret = component_add(dsi2->dev, &dw_mipi_dsi2_rockchip_ops);
 	if (ret)
@@ -357,6 +455,7 @@ static int dw_mipi_dsi2_rockchip_host_detach(void *priv_data,
 	struct dw_mipi_dsi2_rockchip *dsi2 = priv_data;
 
 	component_del(dsi2->dev, &dw_mipi_dsi2_rockchip_ops);
+	dsi2->dsc_hs_rate = 0;
 
 	return 0;
 }
@@ -479,6 +578,7 @@ static const struct rockchip_dw_dsi2_chip_data rk3576_chip_data[] = {
 static const struct rockchip_dw_dsi2_chip_data rk3588_chip_data[] = {
 	{
 		.reg = 0xfde20000,
+		.has_dsc0 = true,
 		.grf_regs = rk3588_dsi0_grf_reg_fields,
 		.max_bit_rate_per_lane = 4500000ULL,
 	},
