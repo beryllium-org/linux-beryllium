@@ -594,9 +594,8 @@
 	};
 
 	/*
-	 * SC8886 input management only. Hold GPIO4_A6 low, expose no VBUS
-	 * regulator and omit the charge profile so older charger drivers
-	 * cannot apply the vendor's 13.2 V / 2.5 A battery settings.
+	 * Keep boost disabled. The gauge supplies live charge limits, not
+	 * permission to start charging when external power is connected.
 	 */
 	sc8886: charger@6b {
 		compatible = "southchip,sc8886";
@@ -606,6 +605,7 @@
 		pinctrl-names = "default";
 		pinctrl-0 = <&charger_int &charger_otg_en>;
 		input-current-limit-microamp = <3000000>;
+		monitored-battery = <&battery>;
 		power-supplies = <&usbc0>;
 		status = "okay";
 	};
