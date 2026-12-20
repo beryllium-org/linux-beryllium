@@ -670,7 +670,19 @@ static int sc8886_set_input(struct bq257xx_chg *pdata, int uv, int ua)
 	ret = ret ?: err;
 
 	/* Leave about 10% headroom for cable drop on each fixed supply. */
-	limit = uv == 9000000 ? 8192000 : 4544000;
+	switch (uv) {
+	case 20000000:
+		limit = 18048000;
+		ua = min(ua, 500000);
+		break;
+	case 9000000:
+		limit = 8192000;
+		ua = min(ua, 1000000);
+		break;
+	default:
+		limit = 4544000;
+		break;
+	}
 	limit = (limit - SC8886_VINDPM_OFFSET_UV) / SC8886_VINDPM_STEP_UV;
 	err = regmap_update_bits(map, BQ25703_INPUT_VOLTAGE, SC8886_VINDPM_MASK,
 				 FIELD_PREP(SC8886_VINDPM_MASK, limit));
@@ -713,13 +725,14 @@ static int sc8886_sync_input(struct bq257xx_chg *pdata, struct power_supply *psy
 	if (ret)
 		goto apply;
 	uv = val.intval;
-	if (uv != 5000000 && (uv != 9000000 || pdata->usb_type == POWER_SUPPLY_USB_TYPE_C))
+	if (uv != 5000000 && ((uv != 9000000 && uv != 20000000) ||
+			      pdata->usb_type == POWER_SUPPLY_USB_TYPE_C))
 		goto apply;
 
 	ret = power_supply_get_property_from_supplier(psy, POWER_SUPPLY_PROP_CURRENT_MAX, &val);
 	if (ret || val.intval <= 0)
 		goto apply;
-	ua = uv == 9000000 ? min(val.intval, 1000000) : val.intval;
+	ua = val.intval;
 
 	/* A change of contract can race the individual property reads. */
 	ret = power_supply_get_property_from_supplier(psy, POWER_SUPPLY_PROP_ONLINE, &val);
