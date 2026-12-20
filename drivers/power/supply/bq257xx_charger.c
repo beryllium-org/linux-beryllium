@@ -653,7 +653,7 @@ static int bq25792_set_iindpm(struct bq257xx_chg *pdata, int iindpm)
  * Use the host limit, not the autonomous input current optimizer. Leave
  * the external current clamp and battery voltage alone. Disable boost.
  */
-static int sc8886_set_input(struct bq257xx_chg *pdata, int ua)
+static int sc8886_set_input(struct bq257xx_chg *pdata, int uv, int ua)
 {
 	struct regmap *map = pdata->bq->regmap;
 	unsigned int limit;
@@ -669,8 +669,9 @@ static int sc8886_set_input(struct bq257xx_chg *pdata, int ua)
 				 SC8886_EN_ICO_MODE | BQ25703_EN_OTG_MASK, 0);
 	ret = ret ?: err;
 
-	/* Start reducing input draw at 4.544 V on a fixed 5 V supply. */
-	limit = (4544000 - SC8886_VINDPM_OFFSET_UV) / SC8886_VINDPM_STEP_UV;
+	/* Leave about 10% headroom for cable drop on each fixed supply. */
+	limit = uv == 9000000 ? 8192000 : 4544000;
+	limit = (limit - SC8886_VINDPM_OFFSET_UV) / SC8886_VINDPM_STEP_UV;
 	err = regmap_update_bits(map, BQ25703_INPUT_VOLTAGE, SC8886_VINDPM_MASK,
 				 FIELD_PREP(SC8886_VINDPM_MASK, limit));
 	ret = ret ?: err;
@@ -683,9 +684,10 @@ static int sc8886_set_input(struct bq257xx_chg *pdata, int ua)
 static int sc8886_sync_input(struct bq257xx_chg *pdata, struct power_supply *psy)
 {
 	union power_supply_propval val;
-	int ret, ua = 0;
+	int ret, uv = 0, ua = 0;
 
 	pdata->usb_type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
+	/* TCPM reports ONLINE=1 for fixed contracts, not active PPS or AVS. */
 	ret = power_supply_get_property_from_supplier(psy, POWER_SUPPLY_PROP_ONLINE, &val);
 	if (ret || val.intval != 1)
 		goto apply;
@@ -693,25 +695,48 @@ static int sc8886_sync_input(struct bq257xx_chg *pdata, struct power_supply *psy
 	ret = power_supply_get_property_from_supplier(psy, POWER_SUPPLY_PROP_USB_TYPE, &val);
 	if (ret)
 		goto apply;
-	if (val.intval != POWER_SUPPLY_USB_TYPE_C && val.intval != POWER_SUPPLY_USB_TYPE_PD &&
-	    val.intval != POWER_SUPPLY_USB_TYPE_PD_DRP)
+	/* USB_TYPE also describes advertised capabilities of a fixed source. */
+	switch (val.intval) {
+	case POWER_SUPPLY_USB_TYPE_C:
+	case POWER_SUPPLY_USB_TYPE_PD:
+	case POWER_SUPPLY_USB_TYPE_PD_DRP:
+	case POWER_SUPPLY_USB_TYPE_PD_PPS:
+	case POWER_SUPPLY_USB_TYPE_PD_SPR_AVS:
+	case POWER_SUPPLY_USB_TYPE_PD_PPS_SPR_AVS:
+		break;
+	default:
 		goto apply;
+	}
 	pdata->usb_type = val.intval;
 
 	ret = power_supply_get_property_from_supplier(psy, POWER_SUPPLY_PROP_VOLTAGE_NOW, &val);
-	if (ret || val.intval != 5000000)
+	if (ret)
+		goto apply;
+	uv = val.intval;
+	if (uv != 5000000 && (uv != 9000000 || pdata->usb_type == POWER_SUPPLY_USB_TYPE_C))
 		goto apply;
 
 	ret = power_supply_get_property_from_supplier(psy, POWER_SUPPLY_PROP_CURRENT_MAX, &val);
-	if (!ret && val.intval > 0)
-		ua = val.intval;
+	if (ret || val.intval <= 0)
+		goto apply;
+	ua = uv == 9000000 ? min(val.intval, 1000000) : val.intval;
+
+	/* A change of contract can race the individual property reads. */
+	ret = power_supply_get_property_from_supplier(psy, POWER_SUPPLY_PROP_ONLINE, &val);
+	if (ret || val.intval != 1) {
+		ua = 0;
+		goto apply;
+	}
+	ret = power_supply_get_property_from_supplier(psy, POWER_SUPPLY_PROP_VOLTAGE_NOW, &val);
+	if (ret || val.intval != uv)
+		ua = 0;
 
 apply:
 	/* Code zero is the minimum input limit, not an electrical disconnect. */
 	if (!ret)
-		ret = sc8886_set_input(pdata, ua);
+		ret = sc8886_set_input(pdata, uv, ua);
 	if (ret) {
-		int err = sc8886_set_input(pdata, 0);
+		int err = sc8886_set_input(pdata, 0, 0);
 
 		if (err)
 			dev_err_ratelimited(pdata->dev, "Cannot restore minimum input: %d\n", err);
@@ -1256,7 +1281,7 @@ static int sc8886_input_init(struct power_supply *psy)
 	if (pdata->iindpm_max < BQ25703_IINDPM_MIN_UA || pdata->iindpm_max > 3000000)
 		return -EINVAL;
 
-	return sc8886_set_input(pdata, 0);
+	return sc8886_set_input(pdata, 0, 0);
 }
 
 static void sc8886_quiesce(void *data)
@@ -1266,7 +1291,7 @@ static void sc8886_quiesce(void *data)
 
 	guard(mutex)(&pdata->input_lock);
 	pdata->input_stopped = true;
-	ret = sc8886_set_input(pdata, 0);
+	ret = sc8886_set_input(pdata, 0, 0);
 	if (ret)
 		dev_err(pdata->dev, "Failed to restore minimum input: %d\n", ret);
 }
@@ -1312,7 +1337,9 @@ static const struct power_supply_desc sc8886_supply_desc = {
 	.name = "sc8886-input",
 	.type = POWER_SUPPLY_TYPE_USB,
 	.usb_types = BIT(POWER_SUPPLY_USB_TYPE_UNKNOWN) | BIT(POWER_SUPPLY_USB_TYPE_C) |
-		     BIT(POWER_SUPPLY_USB_TYPE_PD) | BIT(POWER_SUPPLY_USB_TYPE_PD_DRP),
+		     BIT(POWER_SUPPLY_USB_TYPE_PD) | BIT(POWER_SUPPLY_USB_TYPE_PD_DRP) |
+		     BIT(POWER_SUPPLY_USB_TYPE_PD_PPS) | BIT(POWER_SUPPLY_USB_TYPE_PD_SPR_AVS) |
+		     BIT(POWER_SUPPLY_USB_TYPE_PD_PPS_SPR_AVS),
 	.properties = sc8886_props,
 	.num_properties = ARRAY_SIZE(sc8886_props),
 	.get_property = sc8886_get_property,
