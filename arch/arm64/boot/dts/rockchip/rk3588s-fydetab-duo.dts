@@ -535,30 +535,13 @@
 			/* Powered dock only until SC8886 boost and charging are verified. */
 			power-role = "sink";
 
-			capabilities {
-				/* TCPM starts on the first profile: fixed 5 V only. */
-				caps-0 {
-					op-sink-microwatt = <1000000>;
-					sink-pdos = <PDO_FIXED(5000, 3000,
-						PDO_FIXED_USB_COMM | PDO_FIXED_DATA_SWAP)>;
-				};
-
-				/* Opt-in fixed 9 V input, with mandatory 5 V fallback. */
-				caps-1 {
-					op-sink-microwatt = <1000000>;
-					sink-pdos = <PDO_FIXED(5000, 1000,
-						PDO_FIXED_USB_COMM | PDO_FIXED_DATA_SWAP)
-						     PDO_FIXED(9000, 1000, 0)>;
-				};
-
-				/* Separate opt-in profile; never select 20 V from caps-1. */
-				caps-2 {
-					op-sink-microwatt = <1000000>;
-					sink-pdos = <PDO_FIXED(5000, 500,
-						PDO_FIXED_USB_COMM | PDO_FIXED_DATA_SWAP)
-						     PDO_FIXED(20000, 500, 0)>;
-				};
-			};
+			op-sink-microwatt = <1000000>;
+			sink-pdos = <PDO_FIXED(5000, 3000,
+					PDO_FIXED_USB_COMM | PDO_FIXED_DATA_SWAP)
+				     PDO_FIXED(9000, 3000, 0)
+				     PDO_FIXED(12000, 3000, 0)
+				     PDO_FIXED(15000, 3000, 0)
+				     PDO_FIXED(20000, 3250, 0)>;
 
 			ports {
 				#address-cells = <1>;
@@ -622,8 +605,7 @@
 		interrupts = <RK_PD5 IRQ_TYPE_EDGE_BOTH>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&charger_int &charger_otg_en>;
-		/* Bound input even before the charger sees the new PD contract. */
-		input-current-limit-microamp = <500000>;
+		input-current-limit-microamp = <3000000>;
 		power-supplies = <&usbc0>;
 		status = "okay";
 	};
