@@ -13,6 +13,7 @@
 #include <linux/mfd/core.h>
 #include <linux/mfd/rk808.h>
 #include <linux/module.h>
+#include <linux/pm_runtime.h>
 #include <linux/regmap.h>
 #include <linux/spi/spi.h>
 
@@ -97,6 +98,33 @@ static int rk8xx_spi_probe(struct spi_device *spi)
 	return rk8xx_probe(&spi->dev, RK806_ID, spi->irq, regmap);
 }
 
+static int rk8xx_spi_suspend(struct device *dev)
+{
+	struct spi_controller *ctlr = to_spi_device(dev)->controller;
+
+	if (!ctlr->auto_runtime_pm)
+		return 0;
+
+	/*
+	 * A pending PMIC interrupt can run after resume_noirq but before
+	 * runtime PM is re-enabled. Hold a usage reference so the controller
+	 * restores its clocks in resume_noirq even if it was idle at suspend.
+	 */
+	return pm_runtime_resume_and_get(ctlr->dev.parent);
+}
+
+static int rk8xx_spi_resume(struct device *dev)
+{
+	struct spi_controller *ctlr = to_spi_device(dev)->controller;
+
+	if (ctlr->auto_runtime_pm)
+		pm_runtime_put_autosuspend(ctlr->dev.parent);
+
+	return 0;
+}
+
+static DEFINE_SIMPLE_DEV_PM_OPS(rk8xx_spi_pm, rk8xx_spi_suspend, rk8xx_spi_resume);
+
 static const struct of_device_id rk8xx_spi_of_match[] = {
 	{ .compatible = "rockchip,rk806", },
 	{ }
@@ -113,6 +141,7 @@ static struct spi_driver rk8xx_spi_driver = {
 	.driver		= {
 		.name	= "rk8xx-spi",
 		.of_match_table = rk8xx_spi_of_match,
+		.pm	= pm_sleep_ptr(&rk8xx_spi_pm),
 	},
 	.probe		= rk8xx_spi_probe,
 	.id_table	= rk8xx_spi_id_table,
