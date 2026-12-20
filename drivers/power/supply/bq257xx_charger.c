@@ -673,13 +673,23 @@ static int sc8886_set_input(struct bq257xx_chg *pdata, int uv, int ua)
 	switch (uv) {
 	case 20000000:
 		limit = 18048000;
-		ua = min(ua, 500000);
+		/* Keep the input below the full 65 W contract during bring-up. */
+		ua = min(ua, 2500000);
+		break;
+	case 15000000:
+		limit = 13504000;
+		break;
+	case 12000000:
+		limit = 10816000;
 		break;
 	case 9000000:
 		limit = 8192000;
-		ua = min(ua, 1000000);
 		break;
 	default:
+		/* Unknown or disconnected supply: use the minimum current. */
+		ua = 0;
+		fallthrough;
+	case 5000000:
 		limit = 4544000;
 		break;
 	}
@@ -725,8 +735,7 @@ static int sc8886_sync_input(struct bq257xx_chg *pdata, struct power_supply *psy
 	if (ret)
 		goto apply;
 	uv = val.intval;
-	if (uv != 5000000 && ((uv != 9000000 && uv != 20000000) ||
-			      pdata->usb_type == POWER_SUPPLY_USB_TYPE_C))
+	if (uv != 5000000 && pdata->usb_type == POWER_SUPPLY_USB_TYPE_C)
 		goto apply;
 
 	ret = power_supply_get_property_from_supplier(psy, POWER_SUPPLY_PROP_CURRENT_MAX, &val);
@@ -741,8 +750,16 @@ static int sc8886_sync_input(struct bq257xx_chg *pdata, struct power_supply *psy
 		goto apply;
 	}
 	ret = power_supply_get_property_from_supplier(psy, POWER_SUPPLY_PROP_VOLTAGE_NOW, &val);
-	if (ret || val.intval != uv)
+	if (ret || val.intval != uv) {
 		ua = 0;
+		goto apply;
+	}
+	/* TCPM can reduce the current budget without changing voltage. */
+	ret = power_supply_get_property_from_supplier(psy, POWER_SUPPLY_PROP_CURRENT_MAX, &val);
+	if (ret || val.intval <= 0)
+		ua = 0;
+	else
+		ua = min(ua, val.intval);
 
 apply:
 	/* Code zero is the minimum input limit, not an electrical disconnect. */
