@@ -534,8 +534,23 @@
 			label = "USB-C";
 			/* Powered dock only until SC8886 boost and charging are verified. */
 			power-role = "sink";
-			op-sink-microwatt = <1000000>;
-			sink-pdos = <PDO_FIXED(5000, 3000, PDO_FIXED_USB_COMM | PDO_FIXED_DATA_SWAP)>;
+
+			capabilities {
+				/* TCPM starts on the first profile: fixed 5 V only. */
+				caps-0 {
+					op-sink-microwatt = <1000000>;
+					sink-pdos = <PDO_FIXED(5000, 3000,
+						PDO_FIXED_USB_COMM | PDO_FIXED_DATA_SWAP)>;
+				};
+
+				/* Opt-in fixed 9 V input, with mandatory 5 V fallback. */
+				caps-1 {
+					op-sink-microwatt = <1000000>;
+					sink-pdos = <PDO_FIXED(5000, 1000,
+						PDO_FIXED_USB_COMM | PDO_FIXED_DATA_SWAP)
+						     PDO_FIXED(9000, 1000, 0)>;
+				};
+			};
 
 			ports {
 				#address-cells = <1>;
@@ -599,7 +614,8 @@
 		interrupts = <RK_PD5 IRQ_TYPE_EDGE_BOTH>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&charger_int &charger_otg_en>;
-		input-current-limit-microamp = <2000000>;
+		/* Keep the same ceiling across both profiles during PD transitions. */
+		input-current-limit-microamp = <1000000>;
 		power-supplies = <&usbc0>;
 		status = "okay";
 	};
