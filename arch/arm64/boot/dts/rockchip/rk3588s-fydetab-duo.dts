@@ -550,6 +550,14 @@
 						PDO_FIXED_USB_COMM | PDO_FIXED_DATA_SWAP)
 						     PDO_FIXED(9000, 1000, 0)>;
 				};
+
+				/* Separate opt-in profile; never select 20 V from caps-1. */
+				caps-2 {
+					op-sink-microwatt = <1000000>;
+					sink-pdos = <PDO_FIXED(5000, 500,
+						PDO_FIXED_USB_COMM | PDO_FIXED_DATA_SWAP)
+						     PDO_FIXED(20000, 500, 0)>;
+				};
 			};
 
 			ports {
@@ -614,8 +622,8 @@
 		interrupts = <RK_PD5 IRQ_TYPE_EDGE_BOTH>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&charger_int &charger_otg_en>;
-		/* Keep the same ceiling across both profiles during PD transitions. */
-		input-current-limit-microamp = <1000000>;
+		/* Bound input even before the charger sees the new PD contract. */
+		input-current-limit-microamp = <500000>;
 		power-supplies = <&usbc0>;
 		status = "okay";
 	};
