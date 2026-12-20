@@ -90,6 +90,16 @@
 		post-pwm-on-delay-ms = <200>;
 	};
 
+	battery: battery {
+		compatible = "simple-battery";
+		device-chemistry = "lithium-ion";
+		charge-full-design-microamp-hours = <3400000>;
+		constant-charge-current-max-microamp = <2496000>;
+		constant-charge-voltage-max-microvolt = <13200000>;
+		precharge-upper-limit-microvolt = <10000000>;
+		alert-celsius = <10 35>;
+	};
+
 	dmic: dmic {
 		compatible = "dmic-codec";
 		#sound-dai-cells = <0>;
@@ -120,6 +130,7 @@
 			default-state = "off";
 			function = LED_FUNCTION_CHARGING;
 			gpios = <&gpio3 RK_PC1 GPIO_ACTIVE_HIGH>;
+			linux,default-trigger = "sbs-5-000b-charging";
 			retain-state-suspended;
 		};
 
@@ -128,6 +139,7 @@
 			default-state = "on";
 			function = LED_FUNCTION_POWER;
 			gpios = <&gpio3 RK_PC2 GPIO_ACTIVE_HIGH>;
+			linux,default-trigger = "default-on";
 		};
 	};
 
@@ -505,7 +517,7 @@
 	pinctrl-0 = <&i2c5m3_xfer>;
 	status = "okay";
 
-	battery: battery@b {
+	fuel_gauge: battery@b {
 		compatible = "sbs,sbs-battery";
 		reg = <0x0b>;
 		power-supplies = <&sc8886>;
@@ -593,10 +605,6 @@
 		};
 	};
 
-	/*
-	 * Keep boost disabled. The gauge supplies live charge limits, not
-	 * permission to start charging when external power is connected.
-	 */
 	sc8886: charger@6b {
 		compatible = "southchip,sc8886";
 		reg = <0x6b>;
@@ -607,6 +615,8 @@
 		input-current-limit-microamp = <3000000>;
 		monitored-battery = <&battery>;
 		power-supplies = <&usbc0>;
+		southchip,fuel-gauge = <&fuel_gauge>;
+		southchip,battery-model = "317599-A1";
 		status = "okay";
 	};
 
