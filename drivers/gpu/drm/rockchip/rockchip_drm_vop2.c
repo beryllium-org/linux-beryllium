@@ -19,6 +19,7 @@
 #include <linux/regmap.h>
 #include <linux/reset.h>
 #include <linux/swab.h>
+#include <linux/unaligned.h>
 
 #include <drm/drm.h>
 #include <drm/drm_atomic.h>
@@ -1049,6 +1050,139 @@ static bool vop2_gamma_lut_in_use(struct vop2 *vop2, struct vop2_video_port *vp)
 	return gamma_en_vp_id != nr_vps && gamma_en_vp_id != vp->id;
 }
 
+static int rk3588_dsc_set_power(struct vop2 *vop2, bool on)
+{
+	struct regmap *map;
+	u32 reg, val, expected;
+	int ret;
+
+	ret = regmap_read(vop2->sys_pmu, RK3588_PMU_BISR_CON3, &val);
+	if (ret)
+		return ret;
+
+	/* Memory repair reports ready high; the VOP reports power-down high. */
+	if (val & RK3588_DSC_8K_PD_STATUS) {
+		map = vop2->sys_pmu;
+		reg = RK3588_PMU_BISR_STATUS5;
+		expected = on ? RK3588_DSC_8K_PD_STATUS : 0;
+	} else {
+		map = vop2->map;
+		reg = RK3568_SYS_STATUS0;
+		expected = on ? 0 : RK3588_DSC_8K_PD_STATUS;
+	}
+
+	ret = regmap_update_bits(vop2->map, RK3588_SYS_PD_CTRL, VOP2_PD_DSC_8K,
+				 on ? 0 : VOP2_PD_DSC_8K);
+	if (ret)
+		return ret;
+
+	ret = regmap_read_poll_timeout(map, reg, val,
+				       (val & RK3588_DSC_8K_PD_STATUS) == expected,
+				       10, 50000);
+	if (ret && on)
+		regmap_set_bits(vop2->map, RK3588_SYS_PD_CTRL, VOP2_PD_DSC_8K);
+
+	return ret;
+}
+
+/* The powered core is outside the shared VOP regmap. Never read it while off. */
+static void rk3588_dsc_load_pps(struct vop2 *vop2,
+				const struct drm_dsc_picture_parameter_set *pps)
+{
+	u8 data[offsetofend(struct drm_dsc_picture_parameter_set, rc_range_parameters)];
+	unsigned int i;
+
+	/* DSC 1.1 uses bytes 0..87. Only the encoder reverses the RC fields. */
+	memcpy(data, pps, sizeof(data));
+	for (i = 0; i < DSC_NUM_BUF_RANGES; i++) {
+		u16 rc = be16_to_cpu(pps->rc_range_parameters[i]);
+		u16 min_qp = rc >> DSC_PPS_RC_RANGE_MINQP_SHIFT;
+		u16 max_qp = (rc >> DSC_PPS_RC_RANGE_MAXQP_SHIFT) & 0x1f;
+		u16 offset = rc & 0x3f;
+
+		put_unaligned_le16(min_qp | (max_qp << 5) | (offset << 10),
+				   data + offsetof(struct drm_dsc_picture_parameter_set,
+						   rc_range_parameters) + i * 2);
+	}
+
+	for (i = 0; i < sizeof(data); i += sizeof(u32))
+		writel(get_unaligned_le32(data + i), vop2->regs + RK3588_DSC_8K_PPS + i);
+}
+
+static int rk3588_dsc_enable(struct vop2_video_port *vp,
+			     const struct rockchip_crtc_state *vcstate)
+{
+	const struct drm_display_mode *m = &vcstate->base.adjusted_mode;
+	struct vop2 *vop2 = vp->vop2;
+	u32 hstart = (m->crtc_htotal - m->crtc_hsync_start) / 2;
+	u32 hsync = (m->crtc_hsync_end - m->crtc_hsync_start) / 2;
+	u32 vstart = m->crtc_vtotal - m->crtc_vsync_start;
+	u32 vsync = m->crtc_vsync_end - m->crtc_vsync_start;
+	u32 ctrl, delay;
+	int ret;
+
+	ret = rk3588_dsc_set_power(vop2, true);
+	if (ret)
+		return ret;
+
+	/* Firmware may have left the encoder running with a different PPS. */
+	vop2_writel(vop2, RK3588_DSC_8K_RST, 0);
+
+	/* One pixel per clock, TXP and PXL at DCLK, CDS at DCLK / 4. */
+	regmap_update_bits(vop2->map, RK3588_DSC_8K_SYS_CTRL,
+			   RK3588_DSC_PORT_SEL | RK3588_DSC_MAN_MODE |
+			   RK3588_DSC_INTERFACE_MODE | RK3588_DSC_PIXEL_NUM |
+			   RK3588_DSC_PXL_CLK_DIV | RK3588_DSC_CDS_CLK_DIV |
+			   RK3588_DSC_TXP_CLK_DIV | RK3588_DSC_INIT_DLY_MODE |
+			   RK3588_DSC_SCAN_EN | RK3588_DSC_HALT_EN,
+			   FIELD_PREP(RK3588_DSC_PORT_SEL, vp->id) | RK3588_DSC_MAN_MODE |
+			   FIELD_PREP(RK3588_DSC_INTERFACE_MODE, 3) | RK3588_DSC_SCAN_EN |
+			   FIELD_PREP(RK3588_DSC_CDS_CLK_DIV, 2));
+
+	/* Five buffered lines in CDS cycles, without truncating to MHz. */
+	delay = m->crtc_htotal * 5 / 4;
+	vop2_writel(vop2, RK3588_DSC_8K_INIT_DLY, RK3588_DSC_TIMING_IMMEDIATE | delay);
+	vop2_writel(vop2, RK3588_DSC_8K_HTOTAL_HS_END,
+		    ((u32)m->crtc_htotal << 16) | max(hsync, 8U));
+	/* A 24-bit word carries three pixels at 8 compressed bits per pixel. */
+	vop2_writel(vop2, RK3588_DSC_8K_HACT_ST_END,
+		    ((hstart + m->crtc_hdisplay / 3) << 16) | hstart);
+	vop2_writel(vop2, RK3588_DSC_8K_VTOTAL_VS_END, ((u32)m->crtc_vtotal << 16) | vsync);
+	vop2_writel(vop2, RK3588_DSC_8K_VACT_ST_END,
+		    ((vstart + m->crtc_vdisplay) << 16) | vstart);
+	vop2_writel(vop2, RK3588_DSC_8K_RST, BIT(0));
+	udelay(10);
+
+	ctrl = readl(vop2->regs + RK3588_DSC_8K_CTRL0);
+	ctrl &= ~RK3588_DSC_PPS_UPD;
+	ctrl |= RK3588_DSC_EN;
+	writel(ctrl, vop2->regs + RK3588_DSC_8K_CTRL0);
+	rk3588_dsc_load_pps(vop2, &vcstate->dsc_pps);
+	ctrl &= ~(RK3588_DSC_RBYT | RK3588_DSC_EPB | RK3588_DSC_NSLC | RK3588_DSC_IFEP);
+	ctrl |= RK3588_DSC_RBIT | RK3588_DSC_FLAL | RK3588_DSC_MER |
+		RK3588_DSC_EPL | RK3588_DSC_SBO | RK3588_DSC_PPS_UPD;
+	writel(ctrl, vop2->regs + RK3588_DSC_8K_CTRL0);
+
+	return 0;
+}
+
+static void rk3588_dsc_disable(struct vop2 *vop2)
+{
+	u32 ctrl = readl(vop2->regs + RK3588_DSC_8K_CTRL0);
+	int ret;
+
+	ctrl &= ~(RK3588_DSC_EN | RK3588_DSC_PPS_UPD);
+	writel(ctrl | RK3588_DSC_MER, vop2->regs + RK3588_DSC_8K_CTRL0);
+	regmap_clear_bits(vop2->map, RK3588_DSC_8K_SYS_CTRL,
+			  RK3588_DSC_INTERFACE_MODE | RK3588_DSC_SCAN_EN);
+	vop2_writel(vop2, RK3588_DSC_8K_RST, 0);
+
+	/* Power-down latches at vsync. Keep the port running until then. */
+	ret = rk3588_dsc_set_power(vop2, false);
+	if (ret)
+		drm_warn(vop2->drm, "DSC0 power-down failed: %d\n", ret);
+}
+
 static void vop2_crtc_atomic_disable(struct drm_crtc *crtc,
 				     struct drm_atomic_commit *state)
 {
@@ -1085,6 +1219,9 @@ static void vop2_crtc_atomic_disable(struct drm_crtc *crtc,
 	drm_atomic_helper_disable_planes_on_crtc(old_crtc_state, false);
 
 	drm_crtc_vblank_off(crtc);
+
+	if (old_vcstate->dsc_encoder_mask)
+		rk3588_dsc_disable(vop2);
 
 	/*
 	 * Vop standby will take effect at end of current frame,
@@ -2379,7 +2516,21 @@ static void vop2_crtc_atomic_enable(struct drm_crtc *crtc,
 		}
 	}
 
-	clk_set_rate(vp->dclk, clock);
+	ret = clk_set_rate(vp->dclk, clock);
+	if (vcstate->dsc_encoder_mask) {
+		unsigned long rate = clk_get_rate(vp->dclk);
+
+		if (!ret && rate != clock)
+			ret = -ERANGE;
+		if (!ret)
+			ret = rk3588_dsc_enable(vp, vcstate);
+		if (ret) {
+			drm_err(vop2->drm, "DSC0 enable failed: %d (DCLK %lu, requested %lu)\n",
+				ret, rate, clock);
+			vop2_crtc_disable_irq(vp, VP_INT_POST_BUF_EMPTY);
+			goto err_put_enable_count;
+		}
+	}
 
 	if (splice_vp)
 		vop2->ops->setup_splice(vp, true);
@@ -2393,6 +2544,12 @@ static void vop2_crtc_atomic_enable(struct drm_crtc *crtc,
 	vop2_crtc_atomic_try_set_gamma(vop2, vp, crtc, crtc_state);
 
 	vop2_reset_assert_deassert(vop2, vp->dclk_rst);
+
+	if (vcstate->dsc_encoder_mask) {
+		vop2_writel(vop2, RK3588_DSC_8K_CFG_DONE, BIT(0));
+		drm_info(vop2->drm, "VP%d DSC0 MIPI0: DCLK %lu, CDS /4, IPI /8, status %#x\n",
+			 vp->id, clock, vop2_readl(vop2, RK3588_DSC_8K_STATUS));
+	}
 
 	drm_crtc_vblank_on(crtc);
 
@@ -2450,6 +2607,31 @@ static int vop2_crtc_atomic_check(struct drm_crtc *crtc,
 	struct drm_plane *plane;
 	int nplanes = 0;
 	int ret;
+
+	/* A duplicated state can outlive the encoder that supplied the PPS. */
+	vcstate->dsc_encoder_mask &= crtc_state->encoder_mask;
+	if (vcstate->dsc_encoder_mask) {
+		const struct drm_display_mode *m = &crtc_state->adjusted_mode;
+		struct drm_encoder *encoder;
+
+		if (vop2->version != VOP_VERSION_RK3588 || vp->id != 2 ||
+		    !vop2->sys_pmu || vop2->len < RK3588_DSC_8K_CTRL0 + sizeof(u32) ||
+		    m->crtc_clock != 275000 || m->crtc_htotal != 1700 ||
+		    m->crtc_vtotal != 2694 || m->crtc_hsync_start != 1660 ||
+		    m->crtc_hsync_end != 1680 || m->crtc_vsync_start != 2672 ||
+		    m->crtc_vsync_end != 2676 ||
+		    m->flags != (DRM_MODE_FLAG_NHSYNC | DRM_MODE_FLAG_NVSYNC) ||
+		    vcstate->dsc_encoder_mask != crtc_state->encoder_mask ||
+		    vop2_vp_uses_splice(vp, crtc_state))
+			return -EINVAL;
+
+		drm_for_each_encoder_mask(encoder, crtc->dev, vcstate->dsc_encoder_mask) {
+			struct rockchip_encoder *rkencoder = to_rockchip_encoder(encoder);
+
+			if (rkencoder->crtc_endpoint_id != ROCKCHIP_VOP2_EP_MIPI0)
+				return -EINVAL;
+		}
+	}
 
 	ret = vop2_crtc_atomic_check_gamma(vp, crtc, state, crtc_state);
 	if (ret)

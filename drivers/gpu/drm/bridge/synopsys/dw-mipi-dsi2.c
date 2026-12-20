@@ -202,6 +202,8 @@ struct dw_mipi_dsi2 {
 	u32 lanes;
 	u32 format;
 	unsigned long mode_flags;
+	bool dsc;
+	bool ready;
 
 	struct drm_display_mode mode;
 	const struct dw_mipi_dsi2_plat_data *plat_data;
@@ -277,7 +279,7 @@ static void dw_mipi_dsi2_set_data_stream_mode(struct dw_mipi_dsi2 *dsi2)
 		dev_err(dsi2->dev, "failed to enter data stream mode\n");
 }
 
-static void dw_mipi_dsi2_set_cmd_mode(struct dw_mipi_dsi2 *dsi2)
+static int dw_mipi_dsi2_set_cmd_mode(struct dw_mipi_dsi2 *dsi2)
 {
 	u32 mode;
 	int ret;
@@ -287,7 +289,9 @@ static void dw_mipi_dsi2_set_cmd_mode(struct dw_mipi_dsi2 *dsi2)
 				       mode, mode & COMMAND_MODE,
 				       1000, MODE_STATUS_TIMEOUT_US);
 	if (ret < 0)
-		dev_err(dsi2->dev, "failed to enter data stream mode\n");
+		dev_err(dsi2->dev, "failed to enter command mode\n");
+
+	return ret;
 }
 
 static void dw_mipi_dsi2_host_softrst(struct dw_mipi_dsi2 *dsi2)
@@ -333,7 +337,8 @@ static void dw_mipi_dsi2_phy_ratio_cfg(struct dw_mipi_dsi2 *dsi2)
 
 	/* IPI_RATIO_MAN_CFG = PHY_HSTX_CLK / IPI_CLK */
 	pixel_clk = mode->crtc_clock * MSEC_PER_SEC;
-	ipi_clk = pixel_clk / 4;
+	/* RK3588 feeds DSC video at half the uncompressed IPI clock. */
+	ipi_clk = pixel_clk / (dsi2->dsc ? 8 : 4);
 
 	tmp = DIV_ROUND_CLOSEST_ULL(phy_hsclk << 16, ipi_clk);
 	regmap_write(dsi2->regmap, DSI2_PHY_IPI_RATIO_MAN_CFG,
@@ -347,7 +352,7 @@ static void dw_mipi_dsi2_phy_ratio_cfg(struct dw_mipi_dsi2 *dsi2)
 		     PHY_SYS_RATIO(tmp));
 }
 
-static void dw_mipi_dsi2_lp2hs_or_hs2lp_cfg(struct dw_mipi_dsi2 *dsi2)
+static int dw_mipi_dsi2_lp2hs_or_hs2lp_cfg(struct dw_mipi_dsi2 *dsi2)
 {
 	const struct dw_mipi_dsi2_phy_ops *phy_ops = dsi2->plat_data->phy_ops;
 	struct dw_mipi_dsi2_phy_timing timing;
@@ -356,13 +361,15 @@ static void dw_mipi_dsi2_lp2hs_or_hs2lp_cfg(struct dw_mipi_dsi2 *dsi2)
 	ret = phy_ops->get_timing(dsi2->plat_data->priv_data,
 				  dsi2->lane_mbps, &timing);
 	if (ret)
-		dev_err(dsi2->dev, "Retrieving phy timings failed\n");
+		return ret;
 
 	regmap_write(dsi2->regmap, DSI2_PHY_LP2HS_MAN_CFG, PHY_LP2HS_TIME(timing.data_lp2hs));
 	regmap_write(dsi2->regmap, DSI2_PHY_HS2LP_MAN_CFG, PHY_HS2LP_TIME(timing.data_hs2lp));
+
+	return 0;
 }
 
-static void dw_mipi_dsi2_phy_init(struct dw_mipi_dsi2 *dsi2)
+static int dw_mipi_dsi2_phy_init(struct dw_mipi_dsi2 *dsi2)
 {
 	const struct dw_mipi_dsi2_phy_ops *phy_ops = dsi2->plat_data->phy_ops;
 	struct dw_mipi_dsi2_phy_iface iface;
@@ -391,9 +398,9 @@ static void dw_mipi_dsi2_phy_init(struct dw_mipi_dsi2 *dsi2)
 
 	dw_mipi_dsi2_phy_clk_mode_cfg(dsi2);
 	dw_mipi_dsi2_phy_ratio_cfg(dsi2);
-	dw_mipi_dsi2_lp2hs_or_hs2lp_cfg(dsi2);
 
 	/* phy configuration 8 - 10 */
+	return dw_mipi_dsi2_lp2hs_or_hs2lp_cfg(dsi2);
 }
 
 static void dw_mipi_dsi2_tx_option_set(struct dw_mipi_dsi2 *dsi2)
@@ -428,7 +435,7 @@ static void dw_mipi_dsi2_ipi_color_coding_cfg(struct dw_mipi_dsi2 *dsi2)
 	}
 
 	val = IPI_DEPTH(color_depth) |
-	      IPI_FORMAT(IPI_FORMAT_RGB);
+	      IPI_FORMAT(dsi2->dsc ? IPI_FORMAT_DSC : IPI_FORMAT_RGB);
 	regmap_write(dsi2->regmap, DSI2_IPI_COLOR_MAN_CFG, val);
 }
 
@@ -516,8 +523,8 @@ static int dw_mipi_dsi2_host_attach(struct mipi_dsi_host *host,
 	struct drm_bridge *bridge;
 	int ret;
 
-	if (device->lanes > dsi2->plat_data->max_data_lanes) {
-		dev_err(dsi2->dev, "the number of data lanes(%u) is too many\n",
+	if (!device->lanes || device->lanes > dsi2->plat_data->max_data_lanes) {
+		dev_err(dsi2->dev, "invalid number of data lanes (%u)\n",
 			device->lanes);
 		return -EINVAL;
 	}
@@ -526,6 +533,7 @@ static int dw_mipi_dsi2_host_attach(struct mipi_dsi_host *host,
 	dsi2->channel = device->channel;
 	dsi2->format = device->format;
 	dsi2->mode_flags = device->mode_flags;
+	dsi2->dsc = !!device->dsc;
 
 	bridge = of_drm_get_bridge_by_endpoint(dsi2->dev->of_node, 1, 0);
 	if (IS_ERR(bridge))
@@ -658,6 +666,9 @@ static ssize_t dw_mipi_dsi2_host_transfer(struct mipi_dsi_host *host,
 	struct mipi_dsi_packet packet;
 	int ret, nb_bytes;
 
+	if (!dsi2->ready)
+		return -EIO;
+
 	regmap_update_bits(dsi2->regmap, DSI2_DSI_VID_TX_CFG,
 			   LPDT_DISPLAY_CMD_EN,
 			   lpm ? LPDT_DISPLAY_CMD_EN : 0);
@@ -754,6 +765,10 @@ static void dw_mipi_dsi2_bridge_post_atomic_disable(struct drm_bridge *bridge,
 	struct dw_mipi_dsi2 *dsi2 = bridge_to_dsi2(bridge);
 	const struct dw_mipi_dsi2_phy_ops *phy_ops = dsi2->plat_data->phy_ops;
 
+	if (!dsi2->ready)
+		return;
+
+	dsi2->ready = false;
 	regmap_write(dsi2->regmap, DSI2_IPI_PIX_PKT_CFG, 0);
 
 	/*
@@ -780,32 +795,49 @@ static unsigned int dw_mipi_dsi2_get_lanes(struct dw_mipi_dsi2 *dsi2)
 	return dsi2->lanes;
 }
 
-static void dw_mipi_dsi2_mode_set(struct dw_mipi_dsi2 *dsi2,
-				  const struct drm_display_mode *adjusted_mode)
+static int dw_mipi_dsi2_mode_set(struct dw_mipi_dsi2 *dsi2,
+				 const struct drm_display_mode *adjusted_mode)
 {
 	const struct dw_mipi_dsi2_phy_ops *phy_ops = dsi2->plat_data->phy_ops;
 	void *priv_data = dsi2->plat_data->priv_data;
 	u32 lanes = dw_mipi_dsi2_get_lanes(dsi2);
 	int ret;
 
-	clk_prepare_enable(dsi2->pclk);
-	clk_prepare_enable(dsi2->sys_clk);
-
 	ret = phy_ops->get_lane_mbps(priv_data, adjusted_mode, dsi2->mode_flags,
 				     lanes, dsi2->format, &dsi2->lane_mbps);
 	if (ret)
-		DRM_DEBUG_DRIVER("Phy get_lane_mbps() failed\n");
+		return ret;
+	if (!dsi2->lane_mbps || !adjusted_mode->crtc_clock)
+		return -EINVAL;
 
-	pm_runtime_get_sync(dsi2->dev);
+	ret = clk_prepare_enable(dsi2->pclk);
+	if (ret)
+		return ret;
+	ret = clk_prepare_enable(dsi2->sys_clk);
+	if (ret)
+		goto err_pclk;
+
+	ret = pm_runtime_resume_and_get(dsi2->dev);
+	if (ret < 0)
+		goto err_sys_clk;
+	if (!clk_get_rate(dsi2->sys_clk)) {
+		ret = -EINVAL;
+		goto err_pm;
+	}
 
 	dw_mipi_dsi2_host_softrst(dsi2);
 	regmap_write(dsi2->regmap, DSI2_PWR_UP, RESET);
 
 	dw_mipi_dsi2_work_mode(dsi2, MANUAL_MODE_EN);
-	dw_mipi_dsi2_phy_init(dsi2);
+	ret = dw_mipi_dsi2_phy_init(dsi2);
+	if (ret)
+		goto err_pm;
 
-	if (phy_ops->power_on)
-		phy_ops->power_on(dsi2->plat_data->priv_data);
+	if (phy_ops->power_on) {
+		ret = phy_ops->power_on(priv_data);
+		if (ret)
+			goto err_pm;
+	}
 
 	dw_mipi_dsi2_tx_option_set(dsi2);
 
@@ -819,18 +851,38 @@ static void dw_mipi_dsi2_mode_set(struct dw_mipi_dsi2 *dsi2,
 									      CONTINUOUS_CLK);
 
 	regmap_write(dsi2->regmap, DSI2_PWR_UP, POWER_UP);
-	dw_mipi_dsi2_set_cmd_mode(dsi2);
+	ret = dw_mipi_dsi2_set_cmd_mode(dsi2);
+	if (ret) {
+		regmap_write(dsi2->regmap, DSI2_PWR_UP, RESET);
+		if (phy_ops->power_off)
+			phy_ops->power_off(priv_data);
+		goto err_pm;
+	}
 
 	dw_mipi_dsi2_ipi_set(dsi2);
+	dsi2->ready = true;
+
+	return 0;
+
+err_pm:
+	pm_runtime_put(dsi2->dev);
+err_sys_clk:
+	clk_disable_unprepare(dsi2->sys_clk);
+err_pclk:
+	clk_disable_unprepare(dsi2->pclk);
+	return ret;
 }
 
 static void dw_mipi_dsi2_bridge_atomic_pre_enable(struct drm_bridge *bridge,
 						  struct drm_atomic_commit *state)
 {
 	struct dw_mipi_dsi2 *dsi2 = bridge_to_dsi2(bridge);
+	int ret;
 
 	/* Power up the dsi ctl into a command mode */
-	dw_mipi_dsi2_mode_set(dsi2, &dsi2->mode);
+	ret = dw_mipi_dsi2_mode_set(dsi2, &dsi2->mode);
+	if (ret)
+		dev_err(dsi2->dev, "DSI2 link setup failed: %d\n", ret);
 }
 
 static void dw_mipi_dsi2_bridge_mode_set(struct drm_bridge *bridge,
@@ -847,6 +899,9 @@ static void dw_mipi_dsi2_bridge_atomic_enable(struct drm_bridge *bridge,
 					      struct drm_atomic_commit *state)
 {
 	struct dw_mipi_dsi2 *dsi2 = bridge_to_dsi2(bridge);
+
+	if (!dsi2->ready)
+		return;
 
 	/* Switch to video mode for panel-bridge enable & panel enable */
 	if (dsi2->mode_flags & MIPI_DSI_MODE_VIDEO)
