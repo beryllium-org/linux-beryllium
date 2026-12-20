@@ -925,6 +925,7 @@
 			    <&rk806_dvs2_null>, <&rk806_dvs3_null>;
 		pinctrl-names = "default", "pmic-power-off";
 		spi-max-frequency = <1000000>;
+		rockchip,suppress-wakeup-key;
 		system-power-controller;
 
 		vcc1-supply = <&vcc_sysin>;
