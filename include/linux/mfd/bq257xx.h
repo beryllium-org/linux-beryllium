@@ -4,6 +4,8 @@
  * Copyright (C) 2020 Texas Instruments Incorporated - http://www.ti.com/
  */
 
+#include <linux/mutex.h>
+
 #define BQ25703_CHARGE_OPTION_0			0x00
 #define BQ25703_CHARGE_CURRENT			0x02
 #define BQ25703_MAX_CHARGE_VOLT			0x04
@@ -103,6 +105,7 @@
 #define SC8886_EN_IDPM				BIT(1)
 #define SC8886_AUTO_WAKEUP_EN			BIT(0)
 #define SC8886_RSNS_RS2				BIT(10)
+#define SC8886_RSNS_RAC				BIT(11)
 #define SC8886_EN_EXTILIM			BIT(7)
 #define SC8886_CHARGE_VOLT_MASK			GENMASK(14, 3)
 #define SC8886_CHARGE_VOLT_STEP_UV		8000
@@ -549,4 +552,8 @@ struct bq257xx_device {
 	struct i2c_client *client;
 	struct regmap *regmap;
 	enum bq257xx_type type;
+	/* Serialize SC8886 charger policy and TCPM's boost regulator. */
+	struct mutex role_lock;
+	bool sourcing;
+	bool source_blocked;
 };

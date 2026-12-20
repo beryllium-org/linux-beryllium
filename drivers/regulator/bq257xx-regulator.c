@@ -7,6 +7,7 @@
 #include <linux/bitfield.h>
 #include <linux/err.h>
 #include <linux/gpio/consumer.h>
+#include <linux/i2c.h>
 #include <linux/mfd/bq257xx.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
@@ -15,9 +16,11 @@
 #include <linux/regulator/of_regulator.h>
 
 struct bq257xx_reg_data {
+	struct bq257xx_device *bq;
 	struct regulator_dev *bq257xx_reg;
 	struct gpio_desc *otg_en_gpio;
 	struct regulator_desc desc;
+	unsigned int otg_ua;
 };
 
 static int bq25703_vbus_get_cur_limit(struct regulator_dev *rdev)
@@ -102,6 +105,134 @@ static const struct regulator_desc bq25703_vbus_desc = {
 	.vsel_mask = BQ25703_OTG_VOLT_MASK,
 };
 
+/* Fixed 5 V USB source, rounded down to the nearest SC8886 step. */
+#define SC8886_VBUS_SEL		(SC8886_OTG_VOLT_MIN_REG + \
+				 (5000000 - SC8886_OTG_VOLT_MIN_UV) / SC8886_OTG_VOLT_STEP_UV)
+#define SC8886_VBUS_UV		(SC8886_OTG_VOLT_MIN_UV + \
+				 (SC8886_VBUS_SEL - SC8886_OTG_VOLT_MIN_REG) * \
+				 SC8886_OTG_VOLT_STEP_UV)
+#define SC8886_VBUS_MAX_UA	1500000
+
+static int sc8886_set_current_limit(struct regulator_dev *rdev, int min_ua, int max_ua)
+{
+	struct bq257xx_reg_data *pdata = rdev_get_drvdata(rdev);
+	int ret;
+
+	if (min_ua <= 0 || min_ua != max_ua || max_ua > SC8886_VBUS_MAX_UA ||
+	    max_ua % BQ25703_OTG_CUR_STEP_UA)
+		return -EINVAL;
+
+	guard(mutex)(&pdata->bq->role_lock);
+	if (pdata->bq->sourcing)
+		return -EBUSY;
+	ret = bq25703_vbus_set_cur_limit(rdev, min_ua, max_ua);
+	if (!ret)
+		pdata->otg_ua = max_ua;
+
+	return ret;
+}
+
+static int sc8886_vbus_off(struct bq257xx_reg_data *pdata)
+{
+	struct bq257xx_device *bq = pdata->bq;
+	unsigned int val;
+	int ret, err;
+
+	lockdep_assert_held(&bq->role_lock);
+	ret = gpiod_set_value_cansleep(pdata->otg_en_gpio, 0);
+	err = regmap_clear_bits(bq->regmap, BQ25703_CHARGE_OPTION_3, BQ25703_EN_OTG_MASK);
+	ret = ret ?: err;
+	ret = ret ?: regmap_read(bq->regmap, BQ25703_CHARGE_OPTION_3, &val);
+	if (!ret && (val & BQ25703_EN_OTG_MASK))
+		ret = -EIO;
+	/* Don't hand control back to the charger on an uncertain shutdown. */
+	bq->sourcing = !!ret;
+
+	return ret;
+}
+
+static int sc8886_vbus_disable(struct regulator_dev *rdev)
+{
+	struct bq257xx_reg_data *pdata = rdev_get_drvdata(rdev);
+
+	guard(mutex)(&pdata->bq->role_lock);
+	return sc8886_vbus_off(pdata);
+}
+
+static int sc8886_check_source(struct regmap *map, unsigned int reg, unsigned int mask,
+			       unsigned int expected)
+{
+	unsigned int val;
+	int ret;
+
+	ret = regmap_read(map, reg, &val);
+	if (ret)
+		return ret;
+
+	return (val & mask) == expected ? 0 : -EIO;
+}
+
+static int sc8886_vbus_enable(struct regulator_dev *rdev)
+{
+	struct bq257xx_reg_data *pdata = rdev_get_drvdata(rdev);
+	struct bq257xx_device *bq = pdata->bq;
+	struct regmap *map = bq->regmap;
+	unsigned int status;
+	int ret;
+
+	guard(mutex)(&bq->role_lock);
+	if (bq->source_blocked || bq->sourcing || !pdata->otg_ua)
+		return -EBUSY;
+
+	/* Never take the input path away from an active charger. */
+	ret = sc8886_check_source(map, BQ25703_MANUFACT_DEV_ID, 0xffff, 0x6601);
+	ret = ret ?: sc8886_check_source(map, BQ25703_CHARGE_OPTION_0, SC8886_CHRG_INHIBIT,
+					SC8886_CHRG_INHIBIT);
+	ret = ret ?: sc8886_check_source(map, BQ25703_CHARGE_CURRENT, BQ25703_ICHG_MASK, 0);
+	ret = ret ?: sc8886_check_source(map, BQ25703_CHARGE_OPTION_1,
+					SC8886_AUTO_WAKEUP_EN | SC8886_RSNS_RAC, 0);
+	ret = ret ?: sc8886_check_source(map, BQ25703_CHARGE_OPTION_3, BQ25703_EN_OTG_MASK, 0);
+	if (ret)
+		return ret;
+
+	ret = regulator_set_voltage_sel_regmap(rdev, SC8886_VBUS_SEL);
+	ret = ret ?: bq25703_vbus_set_cur_limit(rdev, pdata->otg_ua, pdata->otg_ua);
+	if (ret)
+		return ret;
+	if (regulator_get_voltage_sel_regmap(rdev) != SC8886_VBUS_SEL ||
+	    bq25703_vbus_get_cur_limit(rdev) != pdata->otg_ua)
+		return -EIO;
+
+	ret = sc8886_check_source(map, BQ25703_CHARGER_STATUS,
+				  BQ25703_STS_AC_STAT | BQ25703_STS_IN_FCHRG |
+				  BQ25703_STS_IN_PCHRG | SC8886_STATUS_OTG |
+				  SC8886_STATUS_FAULTS, 0);
+	if (ret)
+		return ret;
+
+	bq->sourcing = true;
+	ret = gpiod_set_value_cansleep(pdata->otg_en_gpio, 1);
+	ret = ret ?: regulator_enable_regmap(rdev);
+	if (!ret)
+		ret = regmap_read_poll_timeout(map, BQ25703_CHARGER_STATUS, status,
+					       status & (SC8886_STATUS_OTG | SC8886_STATUS_FAULTS),
+					       1000, 100000);
+	if (!ret && (status & SC8886_STATUS_FAULTS))
+		ret = -EIO;
+	if (ret && sc8886_vbus_off(pdata))
+		dev_err(&bq->client->dev, "Failed to turn off VBUS after boost failure\n");
+
+	return ret;
+}
+
+static const struct regulator_ops sc8886_vbus_ops = {
+	.enable = sc8886_vbus_enable,
+	.disable = sc8886_vbus_disable,
+	.is_enabled = regulator_is_enabled_regmap,
+	.get_current_limit = bq25703_vbus_get_cur_limit,
+	.set_current_limit = sc8886_set_current_limit,
+};
+
 /* Get optional GPIO for OTG regulator enable. */
 static int bq257xx_reg_dt_parse_gpio(struct platform_device *pdev)
 {
@@ -146,18 +277,27 @@ static int bq257xx_regulator_probe(struct platform_device *pdev)
 	if (!pdata)
 		return -ENOMEM;
 
+	pdata->bq = bq;
 	pdata->desc = bq25703_vbus_desc;
 	if (bq->type == SC8886) {
-		pdata->desc.linear_min_sel = SC8886_OTG_VOLT_MIN_REG;
-		pdata->desc.min_uV = SC8886_OTG_VOLT_MIN_UV;
-		pdata->desc.uV_step = SC8886_OTG_VOLT_STEP_UV;
-		pdata->desc.n_voltages = SC8886_OTG_VOLT_MAX_REG + 1;
+		pdata->desc.ops = &sc8886_vbus_ops;
+		pdata->desc.fixed_uV = SC8886_VBUS_UV;
+		pdata->desc.n_voltages = 1;
 	}
 
 	platform_set_drvdata(pdev, pdata);
 	ret = bq257xx_reg_dt_parse_gpio(pdev);
 	if (ret)
 		return dev_err_probe(dev, ret, "Failed to get OTG enable GPIO\n");
+	if (bq->type == SC8886) {
+		guard(mutex)(&bq->role_lock);
+
+		if (!pdata->otg_en_gpio)
+			return dev_err_probe(dev, -EINVAL, "Missing SC8886 OTG enable GPIO\n");
+		ret = sc8886_vbus_off(pdata);
+		if (ret)
+			return dev_err_probe(dev, ret, "Failed to disable SC8886 boost\n");
+	}
 
 	cfg.dev = &pdev->dev;
 	cfg.driver_data = pdata;
@@ -174,11 +314,21 @@ static int bq257xx_regulator_probe(struct platform_device *pdev)
 	return 0;
 }
 
+static void bq257xx_regulator_shutdown(struct platform_device *pdev)
+{
+	struct bq257xx_reg_data *pdata = platform_get_drvdata(pdev);
+
+	if (pdata->bq->type == SC8886 && sc8886_vbus_disable(pdata->bq257xx_reg))
+		dev_err(&pdev->dev, "Failed to disable SC8886 boost\n");
+}
+
 static struct platform_driver bq257xx_reg_driver = {
 	.driver = {
 		.name = "bq257xx-regulator",
 	},
 	.probe = bq257xx_regulator_probe,
+	.remove = bq257xx_regulator_shutdown,
+	.shutdown = bq257xx_regulator_shutdown,
 };
 
 module_platform_driver(bq257xx_reg_driver);

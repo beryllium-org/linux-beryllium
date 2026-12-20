@@ -8,6 +8,7 @@
 #include <linux/i2c.h>
 #include <linux/mfd/bq257xx.h>
 #include <linux/mfd/core.h>
+#include <linux/property.h>
 #include <linux/regmap.h>
 
 static const struct regmap_range bq25703_readonly_reg_ranges[] = {
@@ -87,7 +88,7 @@ static const struct mfd_cell cells[] = {
 	MFD_CELL_NAME("bq257xx-charger"),
 };
 
-/* The SC8886 input-only driver must not race a VBUS regulator. */
+/* Firmware without an OTG regulator describes a sink-only SC8886. */
 static const struct mfd_cell sc8886_cells[] = {
 	MFD_CELL_NAME("bq257xx-charger"),
 };
@@ -104,6 +105,8 @@ static int bq257xx_probe(struct i2c_client *client)
 
 	ddata->type = (uintptr_t)i2c_get_match_data(client);
 	ddata->client = client;
+	mutex_init(&ddata->role_lock);
+	ddata->source_blocked = true;
 
 	switch (ddata->type) {
 	case BQ25703A:
@@ -126,7 +129,7 @@ static int bq257xx_probe(struct i2c_client *client)
 
 	i2c_set_clientdata(client, ddata);
 
-	if (ddata->type == SC8886)
+	if (ddata->type == SC8886 && !device_get_named_child_node_count(&client->dev, "regulators"))
 		ret = devm_mfd_add_devices(&client->dev, PLATFORM_DEVID_AUTO,
 					   sc8886_cells, ARRAY_SIZE(sc8886_cells), NULL, 0, NULL);
 	else

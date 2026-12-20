@@ -55,7 +55,7 @@ struct bq257xx_chip_info {
 	int (*bq257xx_get_min_vsys)(struct bq257xx_chg *pdata, int *intval);
 };
 
-/* Charge policy and active register settings, protected by input_lock. */
+/* Charge policy and active register settings, protected by the MFD role_lock. */
 struct sc8886_session {
 	struct delayed_work monitor;
 	const char *battery_model;
@@ -97,7 +97,6 @@ struct sc8886_session {
  * @vbat_max: maximum charge voltage (uV)
  * @ichg_max: maximum charge current (uA)
  * @vsys_min: minimum system voltage (uV)
- * @input_lock: serialize SC8886 supplier updates and ACOK interrupts
  * @input_stopped: ignore late supplier notifications during teardown
  * @session: SC8886 charging policy and watchdog
  */
@@ -120,7 +119,6 @@ struct bq257xx_chg {
 	u32 vbat_max;
 	u32 ichg_max;
 	u32 vsys_min;
-	struct mutex input_lock;
 	bool input_stopped;
 	struct sc8886_session session;
 };
@@ -1542,8 +1540,8 @@ static void sc8886_monitor(struct work_struct *work)
 	bool was_active;
 	int ret;
 
-	guard(mutex)(&pdata->input_lock);
-	if (!s->ready || s->suspended)
+	guard(mutex)(&pdata->bq->role_lock);
+	if (!s->ready || s->suspended || pdata->bq->sourcing)
 		return;
 	if (s->inhibit_failed) {
 		sc8886_inhibit(pdata);
@@ -1608,7 +1606,9 @@ static int sc8886_input_init(struct power_supply *psy)
 	struct device *dev = pdata->dev;
 	int ret;
 
-	mutex_init(&pdata->input_lock);
+	guard(mutex)(&pdata->bq->role_lock);
+	if (pdata->bq->sourcing)
+		return -EBUSY;
 	INIT_DELAYED_WORK(&s->monitor, sc8886_monitor);
 	ret = sc8886_inhibit(pdata);
 	if (ret)
@@ -1661,10 +1661,11 @@ static void sc8886_quiesce(void *data)
 	struct bq257xx_chg *pdata = data;
 	int ret;
 
-	scoped_guard(mutex, &pdata->input_lock) {
+	scoped_guard(mutex, &pdata->bq->role_lock) {
 		pdata->input_stopped = true;
 		pdata->session.ready = false;
-		ret = sc8886_set_input(pdata, 0, 0);
+		pdata->bq->source_blocked = true;
+		ret = pdata->bq->sourcing ? 0 : sc8886_set_input(pdata, 0, 0);
 	}
 	cancel_delayed_work_sync(&pdata->session.monitor);
 	if (ret)
@@ -1678,9 +1679,16 @@ static void sc8886_power_changed(struct power_supply *psy)
 	union power_supply_propval online;
 	int ret;
 
-	scoped_guard(mutex, &pdata->input_lock) {
+	scoped_guard(mutex, &pdata->bq->role_lock) {
 		if (pdata->input_stopped || s->suspended)
 			return;
+		/* ACOK and supplier events also occur while we drive VBUS. */
+		if (pdata->bq->sourcing) {
+			s->input_uv = 0;
+			s->input_ua = 0;
+			pdata->usb_type = POWER_SUPPLY_USB_TYPE_UNKNOWN;
+			return;
+		}
 		if (s->active)
 			sc8886_inhibit(pdata);
 		ret = sc8886_sync_input(pdata, psy);
@@ -1703,7 +1711,7 @@ static int sc8886_get_property(struct power_supply *psy, enum power_supply_prope
 	struct bq257xx_chg *pdata = power_supply_get_drvdata(psy);
 	struct sc8886_session *s = &pdata->session;
 
-	guard(mutex)(&pdata->input_lock);
+	guard(mutex)(&pdata->bq->role_lock);
 	switch (prop) {
 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
 		if (s->inhibit_failed)
@@ -1742,10 +1750,10 @@ static int sc8886_set_property(struct power_supply *psy, enum power_supply_prope
 	int value = val->intval;
 	int ret;
 
-	guard(mutex)(&pdata->input_lock);
+	guard(mutex)(&pdata->bq->role_lock);
 	if (pdata->input_stopped || !s->ready)
 		return -ENODEV;
-	if (s->suspended)
+	if (s->suspended || pdata->bq->sourcing)
 		return -EBUSY;
 
 	switch (prop) {
@@ -1945,8 +1953,9 @@ static int bq257xx_charger_probe(struct platform_device *pdev)
 	}
 
 	if (bq->type == SC8886 && pdata->ichg_max && bq->client->irq) {
-		guard(mutex)(&pdata->input_lock);
+		guard(mutex)(&bq->role_lock);
 		pdata->session.ready = true;
+		bq->source_blocked = false;
 		sc8886_queue_check(&pdata->session, 1000);
 	}
 
@@ -1978,9 +1987,14 @@ static int bq257xx_charger_suspend(struct device *dev)
 	if (pdata->bq->type != SC8886)
 		return 0;
 
-	guard(mutex)(&pdata->input_lock);
+	guard(mutex)(&pdata->bq->role_lock);
+	/* Don't leave a powered port without detach handling in deep sleep. */
+	if (pdata->bq->sourcing)
+		return -EBUSY;
 	ret = sc8886_inhibit(pdata);
 	pdata->session.suspended = !ret;
+	if (!ret)
+		pdata->bq->source_blocked = true;
 	return ret;
 }
 
@@ -1989,8 +2003,10 @@ static int bq257xx_charger_resume(struct device *dev)
 	struct bq257xx_chg *pdata = dev_get_drvdata(dev);
 
 	if (pdata->bq->type == SC8886) {
-		scoped_guard(mutex, &pdata->input_lock)
+		scoped_guard(mutex, &pdata->bq->role_lock) {
 			pdata->session.suspended = false;
+			pdata->bq->source_blocked = !pdata->session.ready;
+		}
 		power_supply_external_power_changed(pdata->charger);
 	}
 	return 0;
