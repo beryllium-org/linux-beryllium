@@ -18,6 +18,16 @@ config TYPEC_MUX_GPIO_SBU
 	  Say Y or M if your system uses a GPIO based mux for managing the
 	  connected state and the swapping of the SBU lines in a Type-C port.
 
+config TYPEC_MUX_PI3DPX1207C
+	tristate "Diodes PI3DPX1207C USB Type-C redriver"
+	depends on I2C
+	depends on DRM || DRM=n
+	select DRM_AUX_BRIDGE if DRM_BRIDGE && OF
+	help
+	  Configure the PI3DPX1207C for USB 3 and DisplayPort on boards
+	  such as the FydeTab Duo. Forward orientation and mode changes
+	  to the upstream PHY. The module is called pi3dpx1207c.
+
 config TYPEC_MUX_PI3USB30532
 	tristate "Pericom PI3USB30532 Type-C cross switch driver"
 	depends on I2C
