@@ -376,6 +376,29 @@ Description:
 
 		Valid values: 0 - 100 (percent)
 
+What:		/sys/class/power_supply/sc8886-input/charge_session_seconds
+Date:		December 2026
+Contact:	linux-pm@vger.kernel.org
+Description:
+		Root-only control for a single supervised SC8886 charge session.
+		Write 1 to 7200 seconds to request a session, or 0 to inhibit
+		charging immediately. An active session cannot be extended.
+		Read returns remaining whole seconds rounded up, 0 when idle,
+		EAGAIN while expiry is pending or EIO if inhibit was not verified.
+
+		On this supply constant_charge_current (64000 to 2496000 uA,
+		64000 uA steps) and constant_charge_voltage (12000000 to
+		13200000 uV, 8000 uV steps) stage limits while idle. They
+		default to 256000 uA and 12000000 uV. They do not measure
+		battery current or voltage. Use the SBS gauge for those.
+
+		charge_control_end_threshold defaults to 90 percent. Charging
+		stops at or above this reported capacity. Zero blocks charging.
+		Threshold changes are checked during a session. No setting
+		other than a positive duration starts charging. Timeout, input
+		changes, suspend, gauge errors or safety limits end the session
+		without automatic restart. Settings reset on driver reprobe.
+
 What:		/sys/class/power_supply/<supply_name>/charge_type
 Date:		July 2009
 Contact:	linux-pm@vger.kernel.org
