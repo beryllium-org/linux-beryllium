@@ -1742,17 +1742,19 @@ static int brcmf_set_pmk(struct brcmf_if *ifp, const u8 *pmk_data, u16 pmk_len)
 	return brcmf_set_wsec(ifp, pmk_data, pmk_len, 0);
 }
 
-static void brcmf_link_down(struct brcmf_cfg80211_vif *vif, u16 reason,
+static bool brcmf_link_down(struct brcmf_cfg80211_vif *vif, u16 reason,
 			    bool locally_generated)
 {
 	struct brcmf_cfg80211_info *cfg = wiphy_to_cfg(vif->wdev.wiphy);
 	struct brcmf_pub *drvr = cfg->pub;
 	bool bus_up = drvr->bus_if->state == BRCMF_BUS_UP;
+	bool was_connected;
 	s32 err = 0;
 
 	brcmf_dbg(TRACE, "Enter\n");
 
-	if (test_and_clear_bit(BRCMF_VIF_STATUS_CONNECTED, &vif->sme_state)) {
+	was_connected = test_and_clear_bit(BRCMF_VIF_STATUS_CONNECTED, &vif->sme_state);
+	if (was_connected) {
 		if (bus_up) {
 			brcmf_dbg(INFO, "Call WLC_DISASSOC to stop excess roaming\n");
 			err = brcmf_fil_cmd_data_set(vif->ifp,
@@ -1778,6 +1780,7 @@ static void brcmf_link_down(struct brcmf_cfg80211_vif *vif, u16 reason,
 		vif->profile.use_fwsup = BRCMF_PROFILE_FWSUP_NONE;
 	}
 	brcmf_dbg(TRACE, "Exit\n");
+	return was_connected;
 }
 
 static s32
@@ -4340,16 +4343,14 @@ static s32 brcmf_cfg80211_suspend(struct wiphy *wiphy,
 		list_for_each_entry(vif, &cfg->vif_list, list) {
 			if (!test_bit(BRCMF_VIF_STATUS_READY, &vif->sme_state))
 				continue;
-			/* While going to suspend if associated with AP
-			 * disassociate from AP to save power while system is
-			 * in suspended state
+
+			/* Disassociate and allow time for disconnect events.
+			 * If cfg80211_leave_all() already disconnected the
+			 * station, the BCM43752 need not wait a second time.
 			 */
-			brcmf_link_down(vif, WLAN_REASON_UNSPECIFIED, true);
-			/* Make sure WPA_Supplicant receives all the event
-			 * generated due to DISASSOC call to the fw to keep
-			 * the state fw and WPA_Supplicant state consistent
-			 */
-			brcmf_delay(500);
+			if (brcmf_link_down(vif, WLAN_REASON_UNSPECIFIED, true) ||
+			    !brcmf_feat_is_quirk_enabled(ifp, BRCMF_FEAT_QUIRK_SHORT_D3_WAIT))
+				brcmf_delay(500);
 		}
 		/* Configure MPC */
 		brcmf_set_mpc(ifp, 1);

@@ -363,6 +363,11 @@ void brcmf_feat_attach(struct brcmf_pub *drvr)
 	case BRCM_CC_4329_CHIP_ID:
 		drvr->chip_quirks |= BIT(BRCMF_FEAT_QUIRK_NEED_MPC);
 		break;
+	case BRCM_CC_43752_CHIP_ID:
+		if (drvr->bus_if->proto_type == BRCMF_PROTO_MSGBUF &&
+		    drvr->bus_if->chiprev == 2 && !strcmp(drvr->fwver, "01-93c53be6"))
+			drvr->chip_quirks |= BIT(BRCMF_FEAT_QUIRK_SHORT_D3_WAIT);
+		break;
 	default:
 		/* no quirks */
 		break;
