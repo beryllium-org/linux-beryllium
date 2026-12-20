@@ -42,6 +42,7 @@
 #include "chip.h"
 #include "core.h"
 #include "common.h"
+#include "feature.h"
 
 
 enum brcmf_pcie_state {
@@ -2635,6 +2636,7 @@ brcmf_pcie_remove(struct pci_dev *pdev)
 
 static int brcmf_pcie_pm_enter_D3(struct device *dev)
 {
+	unsigned long timeout = BRCMF_PCIE_MBDATA_TIMEOUT;
 	struct brcmf_pciedev_info *devinfo;
 	struct brcmf_bus *bus;
 
@@ -2646,11 +2648,18 @@ static int brcmf_pcie_pm_enter_D3(struct device *dev)
 	brcmf_pcie_fwcon_timer(devinfo, false);
 	brcmf_bus_change_state(bus, BRCMF_BUS_DOWN);
 
+	/* Idle BCM43752 firmware can ignore D3_INFORM. Allow a short
+	 * grace period for a prompt ACK only when it is safe to lose
+	 * firmware state. WoWL still requires the full handshake.
+	 */
+	if (!devinfo->wowl_enabled && bus->drvr &&
+	    (bus->drvr->chip_quirks & BIT(BRCMF_FEAT_QUIRK_SHORT_D3_WAIT)))
+		timeout = msecs_to_jiffies(100);
+
 	devinfo->mbdata_completed = false;
 	brcmf_pcie_send_mb_data(devinfo, BRCMF_H2D_HOST_D3_INFORM);
 
-	wait_event_timeout(devinfo->mbdata_resp_wait, devinfo->mbdata_completed,
-			   BRCMF_PCIE_MBDATA_TIMEOUT);
+	wait_event_timeout(devinfo->mbdata_resp_wait, devinfo->mbdata_completed, timeout);
 	if (!devinfo->mbdata_completed) {
 		if (devinfo->wowl_enabled) {
 			brcmf_err(bus, "Timeout on response for entering D3 substate\n");
