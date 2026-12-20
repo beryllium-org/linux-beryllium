@@ -8,6 +8,8 @@
 #include <linux/byteorder/generic.h>
 #include <linux/i2c.h>
 #include <linux/interrupt.h>
+#include <linux/limits.h>
+#include <linux/math.h>
 #include <linux/mfd/bq257xx.h>
 #include <linux/mutex.h>
 #include <linux/platform_device.h>
@@ -53,16 +55,22 @@ struct bq257xx_chip_info {
 	int (*bq257xx_get_min_vsys)(struct bq257xx_chg *pdata, int *intval);
 };
 
-/* One explicitly requested, non-renewable session, protected by input_lock. */
+/* Charge policy and active register settings, protected by input_lock. */
 struct sc8886_session {
 	struct delayed_work monitor;
-	unsigned long deadline;
+	const char *battery_model;
+	int min_voltage_uv;
+	int temp_min;
+	int temp_max;
+	int limit_ua;
 	int current_ua;
 	int voltage_uv;
 	int end_threshold;
 	int input_uv;
 	int input_ua;
 	bool ready;
+	bool inhibited;
+	bool full;
 	bool active;
 	bool fault;
 	bool inhibit_failed;
@@ -91,7 +99,7 @@ struct sc8886_session {
  * @vsys_min: minimum system voltage (uV)
  * @input_lock: serialize SC8886 supplier updates and ACOK interrupts
  * @input_stopped: ignore late supplier notifications during teardown
- * @session: SC8886 manual charging policy and watchdog
+ * @session: SC8886 charging policy and watchdog
  */
 struct bq257xx_chg {
 	const struct bq257xx_chip_info *chip;
@@ -184,10 +192,11 @@ static int bq25703_get_state(struct bq257xx_chg *pdata)
 		return ret;
 
 	/* Faults can clear on read. Don't let a status query hide a trip. */
-	if (pdata->bq->type == SC8886 && pdata->session.active &&
+	if (pdata->bq->type == SC8886 && pdata->session.ready &&
 	    (reg & SC8886_STATUS_FAULTS)) {
 		pdata->session.fault = true;
-		mod_delayed_work(system_highpri_wq, &pdata->session.monitor, 0);
+		if (pdata->session.active)
+			mod_delayed_work(system_highpri_wq, &pdata->session.monitor, 0);
 	}
 
 	pdata->online = reg & BQ25703_STS_AC_STAT;
@@ -707,8 +716,13 @@ static int sc8886_inhibit(struct bq257xx_chg *pdata)
 	ret = ret ?: sc8886_expect(map, BQ25703_CHARGE_CURRENT, BQ25703_ICHG_MASK, 0);
 	ret = ret ?: sc8886_expect(map, BQ25703_CHARGE_OPTION_1, SC8886_AUTO_WAKEUP_EN, 0);
 	pdata->session.inhibit_failed = !!ret;
-	if (ret)
+	if (ret) {
+		pdata->session.fault = true;
 		dev_err_ratelimited(pdata->dev, "Charge inhibit not verified: %d\n", ret);
+		if (pdata->session.ready && !pdata->session.suspended)
+			mod_delayed_work(system_highpri_wq, &pdata->session.monitor,
+					 msecs_to_jiffies(500));
+	}
 
 	return ret;
 }
@@ -729,7 +743,7 @@ static int sc8886_set_input(struct bq257xx_chg *pdata, int uv, int ua)
 	switch (uv) {
 	case 20000000:
 		limit = 18048000;
-		/* Keep the input below the full 65 W contract during bring-up. */
+		/* Limit the input power to 50 W at 20 V. */
 		ua = min(ua, 2500000);
 		break;
 	case 15000000:
@@ -1352,13 +1366,11 @@ static int bq257xx_charger_init(struct power_supply *psy)
 	return 0;
 }
 
-/* The FydeTab 3S pack and its 10 mOhm shunt are the only qualified design. */
-#define SC8886_MAX_UA		2496000
-#define SC8886_MAX_UV		13200000
-#define SC8886_MAX_SECONDS	7200
+/* Leave three percentage points between stopping and topping up. */
+#define SC8886_RECHARGE_DELTA	3
 #define SC8886_WDT		FIELD_PREP(BQ25703_WDTMR_ADJ_MASK, BQ25703_WDTMR_5_SEC)
 
-static int sc8886_check_pack(struct sc8886_session *s, struct power_supply *bat)
+static int sc8886_check_pack(struct sc8886_session *s, struct power_supply *bat, int *max_ua)
 {
 	union power_supply_propval val;
 	int ret;
@@ -1367,36 +1379,59 @@ static int sc8886_check_pack(struct sc8886_session *s, struct power_supply *bat)
 	if (ret || !val.intval)
 		return ret ?: -ENODEV;
 	ret = power_supply_get_property(bat, POWER_SUPPLY_PROP_MODEL_NAME, &val);
-	if (ret || !val.strval || strcmp(val.strval, "317599-A1"))
+	if (ret || !val.strval || strcmp(val.strval, s->battery_model))
 		return ret ?: -ENODEV;
+	ret = power_supply_get_property(bat, POWER_SUPPLY_PROP_CAPACITY, &val);
+	if (ret || val.intval <= 0 || val.intval > 100)
+		return ret ?: -ERANGE;
+	if (val.intval >= s->end_threshold ||
+	    (s->full && val.intval > max(1, s->end_threshold - SC8886_RECHARGE_DELTA)))
+		return -EALREADY;
+	ret = power_supply_get_property(bat, POWER_SUPPLY_PROP_CAPACITY_LEVEL, &val);
+	if (ret)
+		return ret;
+	if (val.intval == POWER_SUPPLY_CAPACITY_LEVEL_FULL)
+		return -EALREADY;
+	if (val.intval != POWER_SUPPLY_CAPACITY_LEVEL_NORMAL)
+		return -EPERM;
 	/* Generic SBS reports UNKNOWN when no specific alarm is asserted. */
 	ret = power_supply_get_property(bat, POWER_SUPPLY_PROP_HEALTH, &val);
 	if (ret || (val.intval != POWER_SUPPLY_HEALTH_UNKNOWN &&
 		    val.intval != POWER_SUPPLY_HEALTH_GOOD))
 		return ret ?: -EPERM;
-	ret = power_supply_get_property(bat, POWER_SUPPLY_PROP_CAPACITY_LEVEL, &val);
-	if (ret || val.intval != POWER_SUPPLY_CAPACITY_LEVEL_NORMAL)
-		return ret ?: -EPERM;
-	ret = power_supply_get_property(bat, POWER_SUPPLY_PROP_CAPACITY, &val);
-	if (ret || val.intval <= 0 || val.intval >= s->end_threshold)
-		return ret ?: -ENOSPC;
 	ret = power_supply_get_property(bat, POWER_SUPPLY_PROP_TEMP, &val);
-	if (ret || val.intval < 100 || val.intval >= 400)
+	if (ret || val.intval < s->temp_min || val.intval >= s->temp_max)
 		return ret ?: -ERANGE;
 	ret = power_supply_get_property(bat, POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX, &val);
-	if (ret || val.intval < s->current_ua || val.intval > 3400000)
+	if (ret || val.intval < BQ25703_ICHG_MIN_UA || val.intval >= U16_MAX * 1000)
 		return ret ?: -ERANGE;
+	*max_ua = rounddown(val.intval, BQ25703_ICHG_STEP_UA);
 	ret = power_supply_get_property(bat, POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX, &val);
-	if (ret || val.intval < s->voltage_uv || val.intval > SC8886_MAX_UV)
+	if (ret || val.intval != s->voltage_uv)
 		return ret ?: -ERANGE;
 	ret = power_supply_get_property(bat, POWER_SUPPLY_PROP_VOLTAGE_NOW, &val);
-	if (ret || val.intval < 10000000 || val.intval >= s->voltage_uv)
+	if (ret || val.intval < s->min_voltage_uv || val.intval >= s->voltage_uv)
 		return ret ?: -ERANGE;
 	ret = power_supply_get_property(bat, POWER_SUPPLY_PROP_CURRENT_NOW, &val);
-	if (ret || val.intval > (s->active ? s->current_ua + 128000 : 0))
-		return ret ?: -ERANGE;
+	if (ret)
+		return ret;
+	if (!s->active && val.intval > 0)
+		return -EAGAIN;
+	if (val.intval > s->current_ua + 2 * BQ25703_ICHG_STEP_UA)
+		return -ERANGE;
 
 	return 0;
+}
+
+/* Reserve 20% for conversion losses and 5 W for the system. */
+static int sc8886_available_current(struct sc8886_session *s, int ua)
+{
+	int uw = (s->input_uv / 1000) * (ua / 1000) * 4 / 5 - 5000000;
+
+	if (uw <= 0)
+		return 0;
+
+	return rounddown(uw / (s->voltage_uv / 1000) * 1000, BQ25703_ICHG_STEP_UA);
 }
 
 static int sc8886_check_session(struct bq257xx_chg *pdata)
@@ -1406,13 +1441,13 @@ static int sc8886_check_session(struct bq257xx_chg *pdata)
 	struct power_supply *psy = pdata->charger;
 	struct power_supply *bat;
 	union power_supply_propval val;
-	int ret, ua;
+	int ret, ua, max_ua;
 
 	/* Look up the gauge only on demand: it depends on this supply at probe. */
-	bat = power_supply_get_by_reference(dev_fwnode(pdata->dev), "monitored-battery");
+	bat = power_supply_get_by_reference(dev_fwnode(pdata->dev), "southchip,fuel-gauge");
 	if (IS_ERR_OR_NULL(bat))
-		return bat ? PTR_ERR(bat) : -ENODEV;
-	ret = sc8886_check_pack(s, bat);
+		return bat ? PTR_ERR(bat) : -EAGAIN;
+	ret = sc8886_check_pack(s, bat, &max_ua);
 	power_supply_put(bat);
 	if (ret)
 		return ret;
@@ -1429,10 +1464,12 @@ static int sc8886_check_session(struct bq257xx_chg *pdata)
 	ret = bq25703_get_iindpm(pdata, &ua);
 	if (ret || ua > s->input_ua)
 		return ret ?: -ENOLINK;
-	/* Compare microwatts, reserving 20% for loss and 5 W for the system. */
-	if ((s->input_uv / 1000) * (ua / 1000) * 4 / 5 <
-	    (s->voltage_uv / 1000) * (s->current_ua / 1000) + 5000000)
+	/* Select once while inhibited. Subsequent checks must not change ICHG. */
+	max_ua = min3(max_ua, s->limit_ua, sc8886_available_current(s, ua));
+	if (!max_ua || s->current_ua > max_ua)
 		return -ENOSPC;
+	if (!s->current_ua)
+		s->current_ua = max_ua;
 
 	ret = sc8886_expect(map, BQ25703_MANUFACT_DEV_ID, 0xffff, 0x6601);
 	ret = ret ?: sc8886_expect(map, BQ25703_CHARGE_OPTION_1,
@@ -1465,68 +1502,16 @@ static int sc8886_check_settings(struct bq257xx_chg *pdata, bool inhibited)
 				     s->current_ua / 1000);
 }
 
-static void sc8886_schedule_check(struct sc8886_session *s)
-{
-	unsigned long now = jiffies;
-	unsigned long delay = time_before(now, s->deadline) ? s->deadline - now : 0;
-
-	mod_delayed_work(system_highpri_wq, &s->monitor,
-			 min(delay, msecs_to_jiffies(500)));
-}
-
-static void sc8886_monitor(struct work_struct *work)
-{
-	struct sc8886_session *s = container_of(to_delayed_work(work), struct sc8886_session,
-					       monitor);
-	struct bq257xx_chg *pdata = container_of(s, struct bq257xx_chg, session);
-	int ret = 0;
-
-	guard(mutex)(&pdata->input_lock);
-	if (!s->active)
-		return;
-
-	if (time_before(jiffies, s->deadline)) {
-		ret = s->fault ? -EIO : sc8886_check_session(pdata);
-		ret = ret ?: sc8886_check_settings(pdata, false);
-		if (!ret && time_before(jiffies, s->deadline)) {
-			/*
-			 * Force a voltage write to feed the hardware watchdog.
-			 * Never restore ICHG if a disconnect or timeout cleared it.
-			 */
-			ret = regmap_write_bits(pdata->bq->regmap, BQ25703_MAX_CHARGE_VOLT,
-						SC8886_CHARGE_VOLT_MASK, s->voltage_uv / 1000);
-			if (!ret) {
-				sc8886_schedule_check(s);
-				return;
-			}
-		}
-	}
-
-	sc8886_inhibit(pdata);
-	if (ret)
-		dev_info(pdata->dev, "Charge session stopped: %pe\n", ERR_PTR(ret));
-	else
-		dev_info(pdata->dev, "Charge session expired\n");
-	power_supply_changed(pdata->charger);
-}
-
-static int sc8886_start(struct bq257xx_chg *pdata, unsigned int seconds)
+static int sc8886_start(struct bq257xx_chg *pdata)
 {
 	struct sc8886_session *s = &pdata->session;
 	struct regmap *map = pdata->bq->regmap;
 	int ret;
 
-	if (s->active || s->suspended)
-		return -EBUSY;
-
+	/* Program and read back both ceilings before releasing inhibit. */
 	ret = sc8886_inhibit(pdata);
 	if (ret)
 		return ret;
-	ret = sc8886_check_session(pdata);
-	if (ret)
-		return ret;
-
-	/* Program and read back both ceilings before releasing inhibit. */
 	ret = regmap_update_bits(map, BQ25703_CHARGE_OPTION_0, BQ25703_WDTMR_ADJ_MASK,
 				 SC8886_WDT);
 	ret = ret ?: regmap_write_bits(map, BQ25703_MAX_CHARGE_VOLT,
@@ -1535,88 +1520,140 @@ static int sc8886_start(struct bq257xx_chg *pdata, unsigned int seconds)
 				       BQ25703_ICHG_MASK, s->current_ua / 1000);
 	ret = ret ?: sc8886_check_settings(pdata, true);
 	ret = ret ?: sc8886_check_session(pdata);
-	if (!ret) {
-		s->deadline = jiffies + seconds * HZ;
+	if (!ret)
 		ret = regmap_clear_bits(map, BQ25703_CHARGE_OPTION_0, SC8886_CHRG_INHIBIT);
-	}
 	ret = ret ?: sc8886_check_settings(pdata, false);
-	if (ret) {
-		sc8886_inhibit(pdata);
-		return ret;
-	}
-
-	s->fault = false;
-	s->active = true;
-	sc8886_schedule_check(s);
-	return 0;
+	s->active = !ret;
+	return ret;
 }
 
-static ssize_t charge_session_seconds_show(struct device *dev, struct device_attribute *attr,
-					   char *buf)
+static void sc8886_queue_check(struct sc8886_session *s, unsigned int delay_ms)
 {
-	struct bq257xx_chg *pdata = power_supply_get_drvdata(dev_to_psy(dev));
-	struct sc8886_session *s = &pdata->session;
-	unsigned long now;
-
-	guard(mutex)(&pdata->input_lock);
-	now = jiffies;
-	if (s->inhibit_failed)
-		return -EIO;
-	if (!s->active)
-		return sysfs_emit(buf, "0\n");
-	if (time_after_eq(now, s->deadline))
-		return -EAGAIN;
-	return sysfs_emit(buf, "%lu\n", DIV_ROUND_UP(s->deadline - now, HZ));
+	if (s->ready && !s->suspended && !s->inhibited && !s->fault &&
+	    s->input_ua && s->limit_ua && s->end_threshold)
+		mod_delayed_work(system_highpri_wq, &s->monitor, msecs_to_jiffies(delay_ms));
 }
 
-static ssize_t charge_session_seconds_store(struct device *dev, struct device_attribute *attr,
-					    const char *buf, size_t count)
+static void sc8886_monitor(struct work_struct *work)
 {
-	struct bq257xx_chg *pdata = power_supply_get_drvdata(dev_to_psy(dev));
-	unsigned int seconds;
+	struct sc8886_session *s = container_of(to_delayed_work(work), struct sc8886_session,
+					       monitor);
+	struct bq257xx_chg *pdata = container_of(s, struct bq257xx_chg, session);
+	bool was_active;
 	int ret;
 
-	ret = kstrtouint(buf, 10, &seconds);
-	if (ret)
-		return ret;
-	if (seconds > SC8886_MAX_SECONDS)
-		return -ERANGE;
-
 	guard(mutex)(&pdata->input_lock);
-	if (!pdata->session.ready || pdata->input_stopped)
-		return -ENODEV;
-	ret = seconds ? sc8886_start(pdata, seconds) : sc8886_inhibit(pdata);
-	if (ret)
-		return ret;
-	power_supply_changed(pdata->charger);
-	return count;
-}
-static DEVICE_ATTR_ADMIN_RW(charge_session_seconds);
+	if (!s->ready || s->suspended)
+		return;
+	if (s->inhibit_failed) {
+		sc8886_inhibit(pdata);
+		return;
+	}
+	if (s->inhibited || !s->input_ua || !s->limit_ua || !s->end_threshold)
+		return;
 
-static struct attribute *sc8886_attrs[] = {
-	&dev_attr_charge_session_seconds.attr,
-	NULL,
-};
-ATTRIBUTE_GROUPS(sc8886);
+	was_active = s->active;
+	if (!was_active) {
+		if (s->fault)
+			return;
+		s->current_ua = 0;
+	}
+
+	ret = s->fault ? -EIO : sc8886_check_session(pdata);
+	if (ret == -EALREADY) {
+		s->full = true;
+		if (was_active)
+			sc8886_inhibit(pdata);
+		sc8886_queue_check(s, 30000);
+		goto notify;
+	}
+	if (!was_active && ret == -EAGAIN) {
+		/* The gauge can register after the charger or still be settling. */
+		sc8886_queue_check(s, 2000);
+		return;
+	}
+	/* A weak input can still power the system until a new contract arrives. */
+	if (!was_active && ret == -ENOSPC)
+		return;
+	if (ret)
+		goto fault;
+	s->full = false;
+	if (was_active) {
+		/* Refresh the watchdog without restoring ICHG after a trip. */
+		ret = sc8886_check_settings(pdata, false);
+		ret = ret ?: regmap_write_bits(pdata->bq->regmap, BQ25703_MAX_CHARGE_VOLT,
+					       SC8886_CHARGE_VOLT_MASK, s->voltage_uv / 1000);
+	} else {
+		ret = sc8886_start(pdata);
+	}
+	if (ret)
+		goto fault;
+	sc8886_queue_check(s, 500);
+	goto notify;
+
+fault:
+	s->fault = true;
+	sc8886_inhibit(pdata);
+	dev_warn_ratelimited(pdata->dev, "Charging inhibited: %pe\n", ERR_PTR(ret));
+notify:
+	if (was_active != s->active)
+		power_supply_changed(pdata->charger);
+}
 
 static int sc8886_input_init(struct power_supply *psy)
 {
 	struct bq257xx_chg *pdata = power_supply_get_drvdata(psy);
+	struct sc8886_session *s = &pdata->session;
+	struct power_supply_battery_info *info;
+	struct device *dev = pdata->dev;
 	int ret;
 
 	mutex_init(&pdata->input_lock);
-	INIT_DELAYED_WORK(&pdata->session.monitor, sc8886_monitor);
-	pdata->session.current_ua = 256000;
-	pdata->session.voltage_uv = 12000000;
-	pdata->session.end_threshold = 90;
-	ret = device_property_read_u32(pdata->dev, "input-current-limit-microamp",
-				       &pdata->iindpm_max);
+	INIT_DELAYED_WORK(&s->monitor, sc8886_monitor);
+	ret = sc8886_inhibit(pdata);
+	if (ret)
+		return ret;
+	ret = device_property_read_u32(dev, "input-current-limit-microamp", &pdata->iindpm_max);
 	if (ret)
 		return ret;
 	if (pdata->iindpm_max < BQ25703_IINDPM_MIN_UA || pdata->iindpm_max > 3000000)
 		return -EINVAL;
 
-	return sc8886_set_input(pdata, 0, 0);
+	ret = sc8886_set_input(pdata, 0, 0);
+	if (ret)
+		return ret;
+	/* Older firmware describes only the input path. Keep charging off. */
+	if (!device_property_present(dev, "southchip,fuel-gauge"))
+		return 0;
+	ret = device_property_read_string(dev, "southchip,battery-model", &s->battery_model);
+	if (ret)
+		return ret;
+	ret = power_supply_get_battery_info(psy, &info);
+	if (ret)
+		return ret;
+
+	if (info->constant_charge_current_max_ua < BQ25703_ICHG_MIN_UA ||
+	    info->constant_charge_current_max_ua > BQ25703_ICHG_MAX_UA ||
+	    info->constant_charge_voltage_max_uv < BQ25703_VBATREG_MIN_UV ||
+	    info->constant_charge_voltage_max_uv > BQ25703_VBATREG_MAX_UV ||
+	    info->constant_charge_voltage_max_uv % SC8886_CHARGE_VOLT_STEP_UV ||
+	    info->precharge_voltage_max_uv <= 0 ||
+	    info->precharge_voltage_max_uv >= info->constant_charge_voltage_max_uv ||
+	    info->temp_alert_min < 0 || info->temp_alert_max > 40 ||
+	    info->temp_alert_min >= info->temp_alert_max) {
+		power_supply_put_battery_info(psy, info);
+		return -EINVAL;
+	}
+
+	pdata->ichg_max = rounddown(info->constant_charge_current_max_ua, BQ25703_ICHG_STEP_UA);
+	s->limit_ua = pdata->ichg_max;
+	s->voltage_uv = info->constant_charge_voltage_max_uv;
+	s->min_voltage_uv = info->precharge_voltage_max_uv;
+	s->temp_min = info->temp_alert_min * 10;
+	s->temp_max = info->temp_alert_max * 10;
+	s->end_threshold = 100;
+	power_supply_put_battery_info(psy, info);
+	return 0;
 }
 
 static void sc8886_quiesce(void *data)
@@ -1626,6 +1663,7 @@ static void sc8886_quiesce(void *data)
 
 	scoped_guard(mutex, &pdata->input_lock) {
 		pdata->input_stopped = true;
+		pdata->session.ready = false;
 		ret = sc8886_set_input(pdata, 0, 0);
 	}
 	cancel_delayed_work_sync(&pdata->session.monitor);
@@ -1636,14 +1674,23 @@ static void sc8886_quiesce(void *data)
 static void sc8886_power_changed(struct power_supply *psy)
 {
 	struct bq257xx_chg *pdata = power_supply_get_drvdata(psy);
+	struct sc8886_session *s = &pdata->session;
+	union power_supply_propval online;
 	int ret;
 
 	scoped_guard(mutex, &pdata->input_lock) {
-		if (pdata->input_stopped)
+		if (pdata->input_stopped || s->suspended)
 			return;
-		if (pdata->session.active)
+		if (s->active)
 			sc8886_inhibit(pdata);
 		ret = sc8886_sync_input(pdata, psy);
+		/* Do not clear a trip on a mere change of the PD contract. */
+		if (!ret && !s->input_ua &&
+		    !power_supply_get_property_from_supplier(psy, POWER_SUPPLY_PROP_ONLINE,
+							     &online) && !online.intval)
+			s->fault = false;
+		if (!ret)
+			sc8886_queue_check(s, 1000);
 	}
 	if (ret)
 		dev_err_ratelimited(pdata->dev, "Failed to sync input limits: %d\n", ret);
@@ -1654,17 +1701,30 @@ static int sc8886_get_property(struct power_supply *psy, enum power_supply_prope
 			       union power_supply_propval *val)
 {
 	struct bq257xx_chg *pdata = power_supply_get_drvdata(psy);
+	struct sc8886_session *s = &pdata->session;
 
 	guard(mutex)(&pdata->input_lock);
 	switch (prop) {
 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
-		val->intval = pdata->session.current_ua;
+		if (s->inhibit_failed)
+			return -EIO;
+		val->intval = s->active ? s->current_ua : 0;
 		return 0;
 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE:
-		val->intval = pdata->session.voltage_uv;
+		val->intval = s->voltage_uv;
+		return 0;
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_LIMIT:
+		val->intval = s->limit_ua;
+		return 0;
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_LIMIT_MAX:
+		val->intval = pdata->ichg_max;
+		return 0;
+	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
+		val->intval = s->inhibited ? POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE :
+					     POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO;
 		return 0;
 	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
-		val->intval = pdata->session.end_threshold;
+		val->intval = s->end_threshold;
 		return 0;
 	case POWER_SUPPLY_PROP_MANUFACTURER:
 		val->strval = "Southchip";
@@ -1674,56 +1734,69 @@ static int sc8886_get_property(struct power_supply *psy, enum power_supply_prope
 	}
 }
 
-/* Only stage limits here. No standard power-supply write can start a session. */
 static int sc8886_set_property(struct power_supply *psy, enum power_supply_property prop,
 			       const union power_supply_propval *val)
 {
 	struct bq257xx_chg *pdata = power_supply_get_drvdata(psy);
 	struct sc8886_session *s = &pdata->session;
 	int value = val->intval;
+	int ret;
 
 	guard(mutex)(&pdata->input_lock);
 	if (pdata->input_stopped || !s->ready)
 		return -ENODEV;
-	if (s->active && prop != POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD)
+	if (s->suspended)
 		return -EBUSY;
 
 	switch (prop) {
-	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT:
-		if (value < BQ25703_ICHG_MIN_UA || value > SC8886_MAX_UA ||
-		    value % BQ25703_ICHG_STEP_UA)
+	case POWER_SUPPLY_PROP_CHARGE_CONTROL_LIMIT:
+		if (value < 0 || value > (int)pdata->ichg_max ||
+		    (value && value < BQ25703_ICHG_MIN_UA))
 			return -ERANGE;
-		s->current_ua = value;
+		value = rounddown(value, BQ25703_ICHG_STEP_UA);
+		if (s->limit_ua == value && !s->inhibit_failed)
+			return 0;
+		s->limit_ua = value;
 		break;
-	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE:
-		if (value < 12000000 || value > SC8886_MAX_UV ||
-		    value % SC8886_CHARGE_VOLT_STEP_UV)
-			return -ERANGE;
-		s->voltage_uv = value;
+	case POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR:
+		if (value != POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO &&
+		    value != POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE)
+			return -EINVAL;
+		s->inhibited = value == POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE;
+		if (!s->inhibited)
+			s->fault = false;
 		break;
 	case POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD:
 		if (value < 0 || value > 100)
 			return -ERANGE;
+		if (s->end_threshold == value && !s->inhibit_failed)
+			return 0;
 		s->end_threshold = value;
-		if (s->active)
-			mod_delayed_work(system_highpri_wq, &s->monitor, 0);
+		s->full = false;
 		break;
 	default:
 		return -EINVAL;
 	}
+	/* Never change ICHG in place: requalify the pack and input first. */
+	ret = sc8886_inhibit(pdata);
+	if (!ret)
+		sc8886_queue_check(s, 0);
 	power_supply_changed(psy);
-	return 0;
+	return ret;
 }
 
 static int sc8886_property_is_writeable(struct power_supply *psy,
 					enum power_supply_property prop)
 {
-	return prop == POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT ||
-	       prop == POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE ||
+	return prop == POWER_SUPPLY_PROP_CHARGE_CONTROL_LIMIT ||
+	       prop == POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR ||
 	       prop == POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD;
 }
 
 static const enum power_supply_property sc8886_props[] = {
+	POWER_SUPPLY_PROP_CHARGE_BEHAVIOUR,
+	POWER_SUPPLY_PROP_CHARGE_CONTROL_LIMIT,
+	POWER_SUPPLY_PROP_CHARGE_CONTROL_LIMIT_MAX,
 	POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT,
 	POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE,
 	POWER_SUPPLY_PROP_CHARGE_CONTROL_END_THRESHOLD,
@@ -1736,6 +1809,8 @@ static const enum power_supply_property sc8886_props[] = {
 
 static const struct power_supply_desc sc8886_supply_desc = {
 	.name = "sc8886-input",
+	.charge_behaviours = BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO) |
+			     BIT(POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE),
 	.type = POWER_SUPPLY_TYPE_USB,
 	.usb_types = BIT(POWER_SUPPLY_USB_TYPE_UNKNOWN) | BIT(POWER_SUPPLY_USB_TYPE_C) |
 		     BIT(POWER_SUPPLY_USB_TYPE_PD) | BIT(POWER_SUPPLY_USB_TYPE_PD_DRP) |
@@ -1830,8 +1905,6 @@ static int bq257xx_charger_probe(struct platform_device *pdev)
 	switch (bq->type) {
 	case SC8886:
 		desc = &sc8886_supply_desc;
-		if (device_property_present(dev, "monitored-battery"))
-			psy_cfg.attr_grp = sc8886_groups;
 		fallthrough;
 	case BQ25703A:
 		pdata->chip = &bq25703_chip_info;
@@ -1871,9 +1944,10 @@ static int bq257xx_charger_probe(struct platform_device *pdev)
 			return ret;
 	}
 
-	if (bq->type == SC8886 && psy_cfg.attr_grp && bq->client->irq) {
+	if (bq->type == SC8886 && pdata->ichg_max && bq->client->irq) {
 		guard(mutex)(&pdata->input_lock);
 		pdata->session.ready = true;
+		sc8886_queue_check(&pdata->session, 1000);
 	}
 
 	return 0;
