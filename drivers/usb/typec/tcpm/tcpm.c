@@ -8003,7 +8003,7 @@ static struct pd_data *tcpm_find_pd_data(struct tcpm_port *port, struct usb_powe
 {
 	int i;
 
-	for (i = 0; port->pd_list[i]; i++) {
+	for (i = 0; i < port->pd_count; i++) {
 		if (port->pd_list[i]->pd == pd)
 			return port->pd_list[i];
 	}
@@ -8033,13 +8033,6 @@ static int tcpm_pd_set(struct typec_port *p, struct usb_power_delivery *pd)
 	if (IS_ERR(data)) {
 		ret = PTR_ERR(data);
 		goto unlock;
-	}
-
-	if (data->sink_desc.pdo[0]) {
-		for (i = 0; i < PDO_MAX_OBJECTS && data->sink_desc.pdo[i]; i++)
-			port->snk_pdo[i] = data->sink_desc.pdo[i];
-		port->nr_snk_pdo = i;
-		port->operating_snk_mw = data->operating_snk_mw;
 	}
 
 	if (data->source_desc.pdo[0]) {
@@ -8089,16 +8082,23 @@ static int tcpm_pd_set(struct typec_port *p, struct usb_power_delivery *pd)
 		} else {
 			break;
 		}
-		port->update_sink_caps = true;
-
 		ret = tcpm_ams_start(port, POWER_NEGOTIATION);
 		if (ret == -EAGAIN) {
 			port->upcoming_state = INVALID_STATE;
 			goto unlock;
 		}
+		port->update_sink_caps = true;
 		break;
 	default:
 		break;
+	}
+
+	/* Don't leave new sink PDOs active if starting negotiation failed. */
+	if (data->sink_desc.pdo[0]) {
+		for (i = 0; i < PDO_MAX_OBJECTS && data->sink_desc.pdo[i]; i++)
+			port->snk_pdo[i] = data->sink_desc.pdo[i];
+		port->nr_snk_pdo = i;
+		port->operating_snk_mw = data->operating_snk_mw;
 	}
 
 	port->port_source_caps = data->source_cap;
@@ -8423,8 +8423,9 @@ static int tcpm_fw_get_caps(struct tcpm_port *port, struct fwnode_handle *fwnode
 		}
 	}
 
+	/* The Type-C class expects pd_get() to return a NULL-terminated list. */
 	port->pds = devm_kzalloc_objs(port->dev, struct usb_power_delivery *,
-				      port->pd_count);
+				      port->pd_count + 1);
 	if (!port->pds) {
 		ret = -ENOMEM;
 		goto put_capabilities;
