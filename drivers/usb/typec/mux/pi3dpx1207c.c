@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Diodes PI3DPX1207C USB 3 / DisplayPort redriver */
 
+#include <drm/bridge/aux-bridge.h>
+
 #include <linux/device-id/of.h>
 #include <linux/err.h>
 #include <linux/i2c.h>
 #include <linux/module.h>
 #include <linux/mutex.h>
+#include <linux/of_graph.h>
 #include <linux/property.h>
 #include <linux/slab.h>
 #include <linux/usb/typec_altmode.h>
@@ -98,6 +101,25 @@ static int pi3dpx1207c_mux_set(struct typec_mux_dev *mux,
 	return typec_mux_set(pi->phy_mux, state);
 }
 
+/* A direct SBU link already puts the PHY in the connector's switch list. */
+static bool pi3dpx1207c_direct_phy(struct device *dev)
+{
+	struct device_node *connector, *phy, *sbu;
+	bool direct;
+
+	connector = of_graph_get_remote_node(dev->of_node, 0, 0);
+	if (!connector)
+		return false;
+	phy = of_graph_get_remote_node(dev->of_node, 1, 0);
+	sbu = of_graph_get_remote_node(connector, 2, 0);
+	direct = phy && phy == sbu;
+	of_node_put(sbu);
+	of_node_put(phy);
+	of_node_put(connector);
+
+	return direct;
+}
+
 static int pi3dpx1207c_probe(struct i2c_client *client)
 {
 	struct device *dev = &client->dev;
@@ -118,15 +140,21 @@ static int pi3dpx1207c_probe(struct i2c_client *client)
 	mutex_init(&pi->lock);
 	i2c_set_clientdata(client, pi);
 
-	pi->phy_sw = fwnode_typec_switch_get(dev_fwnode(dev));
-	if (IS_ERR(pi->phy_sw))
-		return dev_err_probe(dev, PTR_ERR(pi->phy_sw), "PHY switch unavailable\n");
+	if (!pi3dpx1207c_direct_phy(dev)) {
+		pi->phy_sw = fwnode_typec_switch_get(dev_fwnode(dev));
+		if (IS_ERR(pi->phy_sw))
+			return dev_err_probe(dev, PTR_ERR(pi->phy_sw), "PHY switch unavailable\n");
 
-	pi->phy_mux = fwnode_typec_mux_get(dev_fwnode(dev));
-	if (IS_ERR(pi->phy_mux)) {
-		ret = dev_err_probe(dev, PTR_ERR(pi->phy_mux), "PHY mux unavailable\n");
-		goto put_switch;
+		pi->phy_mux = fwnode_typec_mux_get(dev_fwnode(dev));
+		if (IS_ERR(pi->phy_mux)) {
+			ret = dev_err_probe(dev, PTR_ERR(pi->phy_mux), "PHY mux unavailable\n");
+			goto put_switch;
+		}
 	}
+
+	ret = drm_aux_bridge_register(dev);
+	if (ret)
+		goto put_mux;
 
 	sw.fwnode = dev_fwnode(dev);
 	sw.drvdata = pi;
