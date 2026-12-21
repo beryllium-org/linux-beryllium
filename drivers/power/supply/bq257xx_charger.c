@@ -62,6 +62,15 @@ struct sc8886_session {
 	int min_voltage_uv;
 	int temp_min;
 	int temp_max;
+	enum {
+		SC8886_NORMAL,
+		SC8886_COLD,
+		SC8886_COOL,
+		SC8886_WARM,
+		SC8886_HOT,
+	} zone;
+	bool warm_full;
+	int target_uv;
 	int limit_ua;
 	int current_ua;
 	int voltage_uv;
@@ -1370,10 +1379,44 @@ static int bq257xx_charger_init(struct power_supply *psy)
 #define SC8886_RECHARGE_DELTA	3
 #define SC8886_WDT		FIELD_PREP(BQ25703_WDTMR_ADJ_MASK, BQ25703_WDTMR_5_SEC)
 
-static int sc8886_check_pack(struct sc8886_session *s, struct power_supply *bat, int *max_ua)
+/* Positive results are policy decisions, never errors from a supplier. */
+#define SC8886_THERMAL_PAUSE	1
+#define SC8886_RESELECT		2
+
+/* SBS temperatures are in tenths of a degree Celsius. */
+#define SC8886_COOL_TEMP	100
+#define SC8886_WARM_TEMP	420
+#define SC8886_TEMP_HYST	20
+
+static void sc8886_update_zone(struct sc8886_session *s, int temp)
+{
+	int old = s->zone;
+
+	if (temp < s->temp_min)
+		s->zone = SC8886_COLD;
+	else if (temp >= s->temp_max)
+		s->zone = SC8886_HOT;
+	else if ((old == SC8886_COLD && temp < s->temp_min + SC8886_TEMP_HYST) ||
+		 (old == SC8886_HOT && temp > s->temp_max - SC8886_TEMP_HYST))
+		return;
+	else if (temp < SC8886_COOL_TEMP ||
+		 (old == SC8886_COOL && temp < SC8886_COOL_TEMP + SC8886_TEMP_HYST))
+		s->zone = SC8886_COOL;
+	else if (temp >= SC8886_WARM_TEMP ||
+		 (old == SC8886_WARM && temp > SC8886_WARM_TEMP - SC8886_TEMP_HYST))
+		s->zone = SC8886_WARM;
+	else
+		s->zone = SC8886_NORMAL;
+
+	if (s->zone != SC8886_WARM && s->zone != SC8886_HOT)
+		s->warm_full = false;
+}
+
+static int sc8886_check_pack(struct sc8886_session *s, struct power_supply *bat,
+			     int *max_ua, int *target_uv)
 {
 	union power_supply_propval val;
-	int ret;
+	int ret, temp, voltage, old_zone;
 
 	ret = power_supply_get_property(bat, POWER_SUPPLY_PROP_PRESENT, &val);
 	if (ret || !val.intval)
@@ -1382,8 +1425,12 @@ static int sc8886_check_pack(struct sc8886_session *s, struct power_supply *bat,
 	if (ret || !val.strval || strcmp(val.strval, s->battery_model))
 		return ret ?: -ENODEV;
 	ret = power_supply_get_property(bat, POWER_SUPPLY_PROP_CAPACITY, &val);
-	if (ret || val.intval <= 0 || val.intval > 100)
-		return ret ?: -ERANGE;
+	if (ret)
+		return ret;
+	if (val.intval <= 0 || val.intval > 100) {
+		dev_warn_ratelimited(&bat->dev, "Invalid capacity: %d%%\n", val.intval);
+		return -ERANGE;
+	}
 	if (val.intval >= s->end_threshold ||
 	    (s->full && val.intval > max(1, s->end_threshold - SC8886_RECHARGE_DELTA)))
 		return -EALREADY;
@@ -1400,25 +1447,63 @@ static int sc8886_check_pack(struct sc8886_session *s, struct power_supply *bat,
 		    val.intval != POWER_SUPPLY_HEALTH_GOOD))
 		return ret ?: -EPERM;
 	ret = power_supply_get_property(bat, POWER_SUPPLY_PROP_TEMP, &val);
-	if (ret || val.intval < s->temp_min || val.intval >= s->temp_max)
-		return ret ?: -ERANGE;
-	ret = power_supply_get_property(bat, POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX, &val);
-	if (ret || val.intval < BQ25703_ICHG_MIN_UA || val.intval >= U16_MAX * 1000)
-		return ret ?: -ERANGE;
-	*max_ua = rounddown(val.intval, BQ25703_ICHG_STEP_UA);
-	ret = power_supply_get_property(bat, POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX, &val);
-	if (ret || val.intval != s->voltage_uv)
-		return ret ?: -ERANGE;
+	if (ret)
+		return ret;
+	temp = val.intval;
 	ret = power_supply_get_property(bat, POWER_SUPPLY_PROP_VOLTAGE_NOW, &val);
-	if (ret || val.intval < s->min_voltage_uv || val.intval >= s->voltage_uv)
-		return ret ?: -ERANGE;
+	if (ret)
+		return ret;
+	voltage = val.intval;
+	if (voltage < s->min_voltage_uv || voltage >= s->voltage_uv) {
+		dev_warn_ratelimited(&bat->dev, "Pack voltage %d uV outside [%d, %d)\n",
+				     voltage, s->min_voltage_uv, s->voltage_uv);
+		return -ERANGE;
+	}
 	ret = power_supply_get_property(bat, POWER_SUPPLY_PROP_CURRENT_NOW, &val);
 	if (ret)
 		return ret;
+	if (s->active && val.intval > s->current_ua + 2 * BQ25703_ICHG_STEP_UA) {
+		dev_warn_ratelimited(&bat->dev, "Pack current %d uA, programmed %d uA\n",
+				     val.intval, s->current_ua);
+		return -ERANGE;
+	}
+
+	old_zone = s->zone;
+	sc8886_update_zone(s, temp);
+	if (old_zone != s->zone)
+		dev_info_ratelimited(&bat->dev, "Charge zone %d -> %d at %d deci-C\n",
+				     old_zone, s->zone, temp);
+	if (s->zone == SC8886_COLD || s->zone == SC8886_HOT)
+		return SC8886_THERMAL_PAUSE;
 	if (!s->active && val.intval > 0)
 		return -EAGAIN;
-	if (val.intval > s->current_ua + 2 * BQ25703_ICHG_STEP_UA)
+
+	ret = power_supply_get_property(bat, POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX, &val);
+	if (ret)
+		return ret;
+	if (val.intval < BQ25703_ICHG_MIN_UA || val.intval >= U16_MAX * 1000) {
+		dev_warn_ratelimited(&bat->dev, "Invalid charge request: %d uA\n", val.intval);
 		return -ERANGE;
+	}
+	*max_ua = rounddown(val.intval, BQ25703_ICHG_STEP_UA);
+	ret = power_supply_get_property(bat, POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX, &val);
+	if (ret)
+		return ret;
+	if (val.intval != s->voltage_uv) {
+		dev_warn_ratelimited(&bat->dev, "Pack requests %d uV, expected %d uV\n",
+				     val.intval, s->voltage_uv);
+		return -ERANGE;
+	}
+	*target_uv = s->voltage_uv;
+	if (s->zone == SC8886_WARM) {
+		/* Limit the 3S pack to 4.1 V per cell, rounded down. */
+		*target_uv = min(*target_uv, rounddown(12300000, SC8886_CHARGE_VOLT_STEP_UV));
+		if (voltage >= *target_uv)
+			s->warm_full = true;
+		/* Do not cycle on voltage relaxation while still warm. */
+		if (s->warm_full)
+			return SC8886_THERMAL_PAUSE;
+	}
 
 	return 0;
 }
@@ -1434,22 +1519,51 @@ static int sc8886_available_current(struct sc8886_session *s, int ua)
 	return rounddown(uw / (s->voltage_uv / 1000) * 1000, BQ25703_ICHG_STEP_UA);
 }
 
+static int sc8886_check_hardware(struct bq257xx_chg *pdata)
+{
+	struct regmap *map = pdata->bq->regmap;
+	unsigned int status;
+	int ret;
+
+	ret = sc8886_expect(map, BQ25703_MANUFACT_DEV_ID, 0xffff, 0x6601);
+	ret = ret ?: sc8886_expect(map, BQ25703_CHARGE_OPTION_1,
+				    SC8886_AUTO_WAKEUP_EN | SC8886_RSNS_RS2, 0);
+	ret = ret ?: sc8886_expect(map, BQ25703_CHARGE_OPTION_2, SC8886_EN_EXTILIM,
+				    SC8886_EN_EXTILIM);
+	ret = ret ?: sc8886_expect(map, BQ25703_CHARGE_OPTION_3,
+				    BQ25703_EN_OTG_MASK | SC8886_EN_ICO_MODE | BIT(15), 0);
+	ret = ret ?: regmap_read(map, BQ25703_CHARGER_STATUS, &status);
+	if (ret)
+		return ret;
+	if (!(status & BQ25703_STS_AC_STAT) ||
+	    (status & (SC8886_STATUS_FAULTS | SC8886_STATUS_OTG | BQ25703_STS_IN_PCHRG))) {
+		dev_warn_ratelimited(pdata->dev, "Unexpected charger status: %#x\n", status);
+		return -EIO;
+	}
+
+	/* The hardware may enter fast charge after the session starts. */
+	pdata->session.fast_charge_seen = status & BQ25703_STS_IN_FCHRG;
+	return 0;
+}
+
 static int sc8886_check_session(struct bq257xx_chg *pdata)
 {
 	struct sc8886_session *s = &pdata->session;
-	struct regmap *map = pdata->bq->regmap;
 	struct power_supply *psy = pdata->charger;
 	struct power_supply *bat;
 	union power_supply_propval val;
-	unsigned int status;
-	int ret, ua, max_ua;
+	int ret, ua, max_ua, target_uv, thermal_ua;
+	int old_zone = s->zone;
 
 	/* Look up the gauge only on demand: it depends on this supply at probe. */
 	bat = power_supply_get_by_reference(dev_fwnode(pdata->dev), "southchip,fuel-gauge");
 	if (IS_ERR_OR_NULL(bat))
 		return bat ? PTR_ERR(bat) : -EAGAIN;
-	ret = sc8886_check_pack(s, bat, &max_ua);
+	ret = sc8886_check_pack(s, bat, &max_ua, &target_uv);
 	power_supply_put(bat);
+	/* A simultaneous hardware trip must not become an automatic retry. */
+	if (ret == SC8886_THERMAL_PAUSE && s->current_ua)
+		return sc8886_check_hardware(pdata) ?: ret;
 	if (ret)
 		return ret;
 
@@ -1465,29 +1579,32 @@ static int sc8886_check_session(struct bq257xx_chg *pdata)
 	ret = bq25703_get_iindpm(pdata, &ua);
 	if (ret || ua > s->input_ua)
 		return ret ?: -ENOLINK;
-	/* Select once while inhibited. Subsequent checks must not change ICHG. */
+	/* A lower input or pack ceiling is not a thermal transition. */
 	max_ua = min3(max_ua, s->limit_ua, sc8886_available_current(s, ua));
 	if (!max_ua || s->current_ua > max_ua)
 		return -ENOSPC;
-	if (!s->current_ua)
-		s->current_ua = max_ua;
 
-	ret = sc8886_expect(map, BQ25703_MANUFACT_DEV_ID, 0xffff, 0x6601);
-	ret = ret ?: sc8886_expect(map, BQ25703_CHARGE_OPTION_1,
-				    SC8886_AUTO_WAKEUP_EN | SC8886_RSNS_RS2, 0);
-	ret = ret ?: sc8886_expect(map, BQ25703_CHARGE_OPTION_2, SC8886_EN_EXTILIM,
-				    SC8886_EN_EXTILIM);
-	ret = ret ?: sc8886_expect(map, BQ25703_CHARGE_OPTION_3,
-				    BQ25703_EN_OTG_MASK | SC8886_EN_ICO_MODE | BIT(15), 0);
-	ret = ret ?: regmap_read(map, BQ25703_CHARGER_STATUS, &status);
+	ret = sc8886_check_hardware(pdata);
 	if (ret)
 		return ret;
-	if (!(status & BQ25703_STS_AC_STAT) ||
-	    (status & (SC8886_STATUS_FAULTS | SC8886_STATUS_OTG | BQ25703_STS_IN_PCHRG)))
-		return -EIO;
 
-	/* The hardware may enter fast charge after the session starts. */
-	s->fast_charge_seen = status & BQ25703_STS_IN_FCHRG;
+	thermal_ua = pdata->ichg_max;
+	if (s->zone == SC8886_COOL)
+		thermal_ua /= 5;
+	else if (s->zone == SC8886_WARM)
+		thermal_ua /= 2;
+	thermal_ua = rounddown(thermal_ua, BQ25703_ICHG_STEP_UA);
+	if (!thermal_ua)
+		return SC8886_THERMAL_PAUSE;
+
+	/* Never replace settings in place, even on the final pre-enable check. */
+	if (s->current_ua) {
+		if (old_zone != s->zone || s->target_uv != target_uv)
+			return SC8886_RESELECT;
+	} else {
+		s->current_ua = min(max_ua, thermal_ua);
+		s->target_uv = target_uv;
+	}
 	return 0;
 }
 
@@ -1503,7 +1620,7 @@ static int sc8886_check_settings(struct bq257xx_chg *pdata, bool inhibited)
 		bits |= SC8886_CHRG_INHIBIT;
 	ret = sc8886_expect(map, BQ25703_CHARGE_OPTION_0, mask, bits);
 	ret = ret ?: sc8886_expect(map, BQ25703_MAX_CHARGE_VOLT, SC8886_CHARGE_VOLT_MASK,
-				    s->voltage_uv / 1000);
+				    s->target_uv / 1000);
 	return ret ?: sc8886_expect(map, BQ25703_CHARGE_CURRENT, BQ25703_ICHG_MASK,
 				     s->current_ua / 1000);
 }
@@ -1521,7 +1638,7 @@ static int sc8886_start(struct bq257xx_chg *pdata)
 	ret = regmap_update_bits(map, BQ25703_CHARGE_OPTION_0, BQ25703_WDTMR_ADJ_MASK,
 				 SC8886_WDT);
 	ret = ret ?: regmap_write_bits(map, BQ25703_MAX_CHARGE_VOLT,
-				       SC8886_CHARGE_VOLT_MASK, s->voltage_uv / 1000);
+				       SC8886_CHARGE_VOLT_MASK, s->target_uv / 1000);
 	ret = ret ?: regmap_write_bits(map, BQ25703_CHARGE_CURRENT,
 				       BQ25703_ICHG_MASK, s->current_ua / 1000);
 	ret = ret ?: sc8886_check_settings(pdata, true);
@@ -1567,6 +1684,17 @@ static void sc8886_monitor(struct work_struct *work)
 	}
 
 	ret = s->fault ? -EIO : sc8886_check_session(pdata);
+	if (ret == SC8886_THERMAL_PAUSE || ret == SC8886_RESELECT) {
+		if (was_active) {
+			int err = sc8886_check_settings(pdata, false);
+
+			if (err) {
+				ret = err;
+				goto fault;
+			}
+		}
+		goto thermal;
+	}
 	if (ret == -EALREADY) {
 		s->full = true;
 		if (was_active)
@@ -1589,13 +1717,22 @@ static void sc8886_monitor(struct work_struct *work)
 		/* Refresh the watchdog without restoring ICHG after a trip. */
 		ret = sc8886_check_settings(pdata, false);
 		ret = ret ?: regmap_write_bits(pdata->bq->regmap, BQ25703_MAX_CHARGE_VOLT,
-					       SC8886_CHARGE_VOLT_MASK, s->voltage_uv / 1000);
+					       SC8886_CHARGE_VOLT_MASK, s->target_uv / 1000);
 	} else {
 		ret = sc8886_start(pdata);
+		if (ret == SC8886_THERMAL_PAUSE || ret == SC8886_RESELECT)
+			goto thermal;
 	}
 	if (ret)
 		goto fault;
 	sc8886_queue_check(s, 500);
+	goto notify;
+
+thermal:
+	/* A second sample in sc8886_start() can veto an already staged ICHG. */
+	if ((was_active || s->current_ua) && sc8886_inhibit(pdata))
+		goto notify;
+	sc8886_queue_check(s, ret == SC8886_RESELECT ? 500 : 5000);
 	goto notify;
 
 fault:
@@ -1648,7 +1785,7 @@ static int sc8886_input_init(struct power_supply *psy)
 	    info->constant_charge_voltage_max_uv % SC8886_CHARGE_VOLT_STEP_UV ||
 	    info->precharge_voltage_max_uv <= 0 ||
 	    info->precharge_voltage_max_uv >= info->constant_charge_voltage_max_uv ||
-	    info->temp_alert_min < 0 || info->temp_alert_max > 40 ||
+	    info->temp_alert_min < 0 || info->temp_alert_max > 50 ||
 	    info->temp_alert_min >= info->temp_alert_max) {
 		power_supply_put_battery_info(psy, info);
 		return -EINVAL;
@@ -1728,7 +1865,7 @@ static int sc8886_get_property(struct power_supply *psy, enum power_supply_prope
 		val->intval = s->active ? s->current_ua : 0;
 		return 0;
 	case POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE:
-		val->intval = s->voltage_uv;
+		val->intval = s->active ? s->target_uv : s->voltage_uv;
 		return 0;
 	case POWER_SUPPLY_PROP_CHARGE_CONTROL_LIMIT:
 		val->intval = s->limit_ua;
