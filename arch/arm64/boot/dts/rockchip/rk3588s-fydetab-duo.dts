@@ -97,7 +97,7 @@
 		constant-charge-current-max-microamp = <2496000>;
 		constant-charge-voltage-max-microvolt = <13200000>;
 		precharge-upper-limit-microvolt = <10000000>;
-		alert-celsius = <10 35>;
+		alert-celsius = <0 50>;
 	};
 
 	dmic: dmic {
