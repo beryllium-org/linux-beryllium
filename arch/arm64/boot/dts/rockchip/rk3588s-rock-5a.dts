@@ -36,6 +36,40 @@
 		stdout-path = "serial2:1500000n8";
 	};
 
+	hdmi-bridge {
+		compatible = "radxa,ra620";
+		vdd-supply = <&vcc_5v0>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+				#address-cells = <1>;
+				#size-cells = <0>;
+
+				rk860_dp_in_data: endpoint@0 {
+					reg = <0>;
+					remote-endpoint = <&usbdp_phy0_ss_out_dp>;
+				};
+
+				rk860_dp_in_aux: endpoint@1 {
+					reg = <1>;
+					remote-endpoint = <&usbdp_phy0_dp_out>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+
+				rk860_hdmi_out: endpoint {
+					remote-endpoint = <&hdmi1_con_in>;
+				};
+			};
+		};
+	};
+
 	hdmi0-con {
 		compatible = "hdmi-connector";
 		type = "d";
@@ -43,6 +77,17 @@
 		port {
 			hdmi0_con_in: endpoint {
 				remote-endpoint = <&hdmi0_out_con>;
+			};
+		};
+	};
+
+	hdmi1-con {
+		compatible = "hdmi-connector";
+		type = "d";
+
+		port {
+			hdmi1_con_in: endpoint {
+				remote-endpoint = <&rk860_hdmi_out>;
 			};
 		};
 	};
@@ -73,6 +118,30 @@
 		fan-supply = <&vcc_5v0>;
 		pwms = <&pwm3 0 50000 0>;
 		#cooling-cells = <2>;
+	};
+
+	usb-connector {
+		compatible = "usb-a-connector";
+		vbus-supply = <&vcc5v0_host>;
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+				usba0_hs: endpoint {
+					remote-endpoint = <&usb_host0_xhci_hs>;
+				};
+			};
+
+			port@1 {
+				reg = <1>;
+				usba0_ss: endpoint {
+					remote-endpoint = <&usbdp_phy0_ss_out_usb>;
+				};
+			};
+		};
 	};
 
 	vcc12v_dcin: regulator-vcc12v-dcin {
@@ -188,6 +257,24 @@
 &gpu {
 	mali-supply = <&vdd_gpu_s0>;
 	status = "okay";
+};
+
+&dp0 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&dp0m1_pins>;
+	status = "okay";
+};
+
+&dp0_in {
+	dp0_in_vp2: endpoint {
+		remote-endpoint = <&vp2_out_dp0>;
+	};
+};
+
+&dp0_out {
+	dp0_out_phy: endpoint {
+		remote-endpoint = <&usbdp_phy0_dp_in>;
+	};
 };
 
 &i2c0 {
@@ -833,6 +920,51 @@
 &usbdp_phy0 {
 	status = "okay";
 	rockchip,dp-lane-mux = <2 3>;
+
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@0 {
+			reg = <0>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			usbdp_phy0_ss_out_dp: endpoint@0 {
+				reg = <0>;
+				remote-endpoint = <&rk860_dp_in_data>;
+			};
+
+			usbdp_phy0_ss_out_usb: endpoint@1 {
+				reg = <1>;
+				remote-endpoint = <&usba0_ss>;
+			};
+		};
+
+		port@1 {
+			reg = <1>;
+
+			usbdp_phy0_ss_in: endpoint {
+				remote-endpoint = <&usb_host0_xhci_ss>;
+			};
+		};
+
+		port@2 {
+			reg = <2>;
+
+			usbdp_phy0_dp_in: endpoint {
+				remote-endpoint = <&dp0_out_phy>;
+			};
+		};
+
+		port@3 {
+			reg = <3>;
+
+			usbdp_phy0_dp_out: endpoint {
+				remote-endpoint = <&rk860_dp_in_aux>;
+			};
+		};
+	};
 };
 
 &usb_host0_ehci {
@@ -846,6 +978,27 @@
 &usb_host0_xhci {
 	dr_mode = "host";
 	status = "okay";
+
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@0 {
+			reg = <0>;
+
+			usb_host0_xhci_hs: endpoint {
+				remote-endpoint = <&usba0_hs>;
+			};
+		};
+
+		port@1 {
+			reg = <1>;
+
+			usb_host0_xhci_ss: endpoint {
+				remote-endpoint = <&usbdp_phy0_ss_in>;
+			};
+		};
+	};
 };
 
 &usb_host1_ehci {
@@ -872,5 +1025,12 @@
 	vp0_out_hdmi0: endpoint@ROCKCHIP_VOP2_EP_HDMI0 {
 		reg = <ROCKCHIP_VOP2_EP_HDMI0>;
 		remote-endpoint = <&hdmi0_in_vp0>;
+	};
+};
+
+&vp2 {
+	vp2_out_dp0: endpoint@a {
+		reg = <ROCKCHIP_VOP2_EP_DP0>;
+		remote-endpoint = <&dp0_in_vp2>;
 	};
 };

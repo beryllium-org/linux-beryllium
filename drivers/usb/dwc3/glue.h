@@ -80,6 +80,23 @@ int dwc3_pm_resume(struct dwc3 *dwc);
 void dwc3_pm_complete(struct dwc3 *dwc);
 int dwc3_pm_prepare(struct dwc3 *dwc);
 
+/**
+ * dwc3_gadget_recover_ss_link - Restart SuperSpeed link detection
+ * @dwc: Pointer to DWC3 controller context
+ *
+ * Moves the link from SS.Disabled back to Rx.Detect, if the controller
+ * operates in device mode configured for SuperSpeed (or faster) with the
+ * pull-ups connected. Otherwise this is a no-op. Glue drivers can use this
+ * to recover the link after the USB3 PHY has been reset externally, which
+ * may leave the link in SS.Disabled without the controller ever leaving
+ * that state on its own.
+ *
+ * Must be called with dwc->lock held.
+ *
+ * Return: 0 on success or if nothing had to be done, -ETIMEDOUT if the
+ * controller did not become ready for the link state change request.
+ */
+int dwc3_gadget_recover_ss_link(struct dwc3 *dwc);
 
 /* All of the following functions must only be used with skip_core_init_mode */
 
@@ -172,7 +189,7 @@ void dwc3_gadget_exit(struct dwc3 *dwc);
  * This is usually handled by the dwc3 core code and should only be used
  * when skip_core_init_mode is used and the glue layer needs to manage SUSPHY
  * settings itself, e.g., due to platform-specific requirements during mode
- * switches.
+ * switches. It takes dwc->lock internally.
  */
 void dwc3_enable_susphy(struct dwc3 *dwc, bool enable);
 

@@ -82,10 +82,17 @@ struct dw_hdmi_qp {
 	struct regmap *regm;
 	int main_irq;
 
-	/* Guards curr_conn between atomic hooks and HPD notify readers */
+	/*
+	 * Guards curr_conn and tmds_char_rate, which are updated by the atomic
+	 * hooks and read from the HPD notify, and HDMI audio and FRL paths.
+	 */
 	struct mutex mutex;
 	struct drm_connector *curr_conn;
-	unsigned long tmds_char_rate;
+
+	unsigned long long tmds_char_rate;
+	u8 frl_rate_per_lane;
+	u8 frl_lanes;
+
 	bool no_hpd;
 };
 
@@ -252,7 +259,11 @@ static void dw_hdmi_qp_set_sample_rate(struct dw_hdmi_qp *hdmi, unsigned long lo
 {
 	unsigned int n, cts;
 
-	drm_hdmi_acr_get_n_cts(tmds_char_rate, sample_rate, &n, &cts);
+	if (hdmi->frl_rate_per_lane)
+		drm_hdmi_acr_get_frl_n_cts(hdmi->frl_rate_per_lane, sample_rate,
+					   &n, &cts);
+	else
+		drm_hdmi_acr_get_n_cts(tmds_char_rate, sample_rate, &n, &cts);
 
 	dw_hdmi_qp_set_cts_n(hdmi, cts, n);
 }
@@ -262,8 +273,11 @@ static int dw_hdmi_qp_audio_enable(struct drm_bridge *bridge,
 {
 	struct dw_hdmi_qp *hdmi = dw_hdmi_qp_from_bridge(bridge);
 
-	if (hdmi->tmds_char_rate)
-		dw_hdmi_qp_mod(hdmi, 0, AVP_DATAPATH_PACKET_AUDIO_SWDISABLE, GLOBAL_SWDISABLE);
+	guard(mutex)(&hdmi->mutex);
+	if (!hdmi->tmds_char_rate)
+		return -EOPNOTSUPP;
+
+	dw_hdmi_qp_mod(hdmi, 0, AVP_DATAPATH_PACKET_AUDIO_SWDISABLE, GLOBAL_SWDISABLE);
 
 	return 0;
 }
@@ -276,23 +290,24 @@ static int dw_hdmi_qp_audio_prepare(struct drm_bridge *bridge,
 	struct dw_hdmi_qp *hdmi = dw_hdmi_qp_from_bridge(bridge);
 	bool ref2stream = false;
 
-	if (!hdmi->tmds_char_rate)
-		return -ENODEV;
+	scoped_guard(mutex, &hdmi->mutex) {
+		if (!hdmi->tmds_char_rate)
+			return -EOPNOTSUPP;
 
-	if (fmt->bit_clk_provider | fmt->frame_clk_provider) {
-		dev_err(hdmi->dev, "unsupported clock settings\n");
-		return -EINVAL;
+		if (fmt->bit_clk_provider | fmt->frame_clk_provider) {
+			dev_err(hdmi->dev, "unsupported clock settings\n");
+			return -EINVAL;
+		}
+
+		if (fmt->bit_fmt == SNDRV_PCM_FORMAT_IEC958_SUBFRAME_LE)
+			ref2stream = true;
+
+		dw_hdmi_qp_set_audio_interface(hdmi, fmt, hparms);
+		dw_hdmi_qp_set_sample_rate(hdmi, hdmi->tmds_char_rate, hparms->sample_rate);
+		dw_hdmi_qp_set_channel_status(hdmi, hparms->iec.status, ref2stream);
 	}
 
-	if (fmt->bit_fmt == SNDRV_PCM_FORMAT_IEC958_SUBFRAME_LE)
-		ref2stream = true;
-
-	dw_hdmi_qp_set_audio_interface(hdmi, fmt, hparms);
-	dw_hdmi_qp_set_sample_rate(hdmi, hdmi->tmds_char_rate, hparms->sample_rate);
-	dw_hdmi_qp_set_channel_status(hdmi, hparms->iec.status, ref2stream);
-	drm_atomic_helper_connector_hdmi_update_audio_infoframe(connector, &hparms->cea);
-
-	return 0;
+	return drm_atomic_helper_connector_hdmi_update_audio_infoframe(connector, &hparms->cea);
 }
 
 static void dw_hdmi_qp_audio_disable_regs(struct dw_hdmi_qp *hdmi)
@@ -321,6 +336,7 @@ static void dw_hdmi_qp_audio_disable(struct drm_bridge *bridge,
 
 	drm_atomic_helper_connector_hdmi_clear_audio_infoframe(connector);
 
+	guard(mutex)(&hdmi->mutex);
 	if (hdmi->tmds_char_rate)
 		dw_hdmi_qp_audio_disable_regs(hdmi);
 }
@@ -534,13 +550,29 @@ static struct i2c_adapter *dw_hdmi_qp_i2c_adapter(struct dw_hdmi_qp *hdmi)
 	return adap;
 }
 
+static void dw_hdmi_qp_tx_enable(struct dw_hdmi_qp *hdmi)
+{
+	dw_hdmi_qp_mod(hdmi, 0, AVP_DATAPATH_VIDEO_SWDISABLE, GLOBAL_SWDISABLE);
+	dw_hdmi_qp_write(hdmi, PKTSCHED_GCP_CLEAR_AVMUTE, PKTSCHED_PKT_CONTROL0);
+	dw_hdmi_qp_mod(hdmi, PKTSCHED_GCP_TX_EN, PKTSCHED_GCP_TX_EN, PKTSCHED_PKT_EN);
+}
+
+static void dw_hdmi_qp_tx_disable(struct dw_hdmi_qp *hdmi)
+{
+	dw_hdmi_qp_write(hdmi, PKTSCHED_GCP_SET_AVMUTE, PKTSCHED_PKT_CONTROL0);
+	dw_hdmi_qp_mod(hdmi, 0, PKTSCHED_GCP_TX_EN, PKTSCHED_PKT_EN);
+	dw_hdmi_qp_mod(hdmi, AVP_DATAPATH_VIDEO_SWDISABLE,
+		       AVP_DATAPATH_VIDEO_SWDISABLE, GLOBAL_SWDISABLE);
+}
+
 static void dw_hdmi_qp_bridge_atomic_enable(struct drm_bridge *bridge,
 					    struct drm_atomic_commit *state)
 {
 	struct dw_hdmi_qp *hdmi = bridge->driver_private;
 	struct drm_connector_state *conn_state;
+	const struct drm_display_mode *mode;
+	struct drm_crtc_state *crtc_state;
 	struct drm_connector *connector;
-	unsigned int op_mode;
 	int ret;
 
 	connector = drm_atomic_get_new_connector_for_encoder(state, bridge->encoder);
@@ -552,32 +584,46 @@ static void dw_hdmi_qp_bridge_atomic_enable(struct drm_bridge *bridge,
 		return;
 
 	if (connector->display_info.is_hdmi) {
-		op_mode = 0;
-		hdmi->tmds_char_rate = conn_state->hdmi.tmds_char_rate;
+		crtc_state = drm_atomic_get_new_crtc_state(state, conn_state->crtc);
+		mode = &crtc_state->mode;
 
 		ret = drm_connector_hdmi_enable_scrambling(connector, conn_state);
 		if (ret)
 			dev_warn(hdmi->dev, "Failed to enable scrambling: %d\n", ret);
 
-		dev_dbg(hdmi->dev, "%s mode=HDMI %s rate=%llu bpc=%u scramb=%d\n", __func__,
+		dev_dbg(hdmi->dev,
+			"%s mode=HDMI:%ux%u@%uHz fmt=%s rate=%llu bpc=%u scramb=%d frl=%ux%u\n",
+			__func__, mode->hdisplay, mode->vdisplay,
+			drm_mode_vrefresh(mode),
 			drm_hdmi_connector_get_output_format_name(conn_state->hdmi.output_format),
 			conn_state->hdmi.tmds_char_rate, conn_state->hdmi.output_bpc,
-			connector->hdmi.scrambler_enabled);
+			connector->hdmi.scrambler_enabled,
+			conn_state->hdmi.frl_rate_per_lane, conn_state->hdmi.frl_lanes);
 	} else {
-		op_mode = OPMODE_DVI;
 		dev_dbg(hdmi->dev, "%s mode=DVI\n", __func__);
 	}
 
-	drm_connector_get(connector);
-	scoped_guard(mutex, &hdmi->mutex)
-		hdmi->curr_conn = connector;
+	ret = hdmi->phy.ops->init(hdmi, hdmi->phy.data);
+	if (ret)
+		dev_warn(hdmi->dev, "Failed to enable PHY: %d\n", ret);
 
-	hdmi->phy.ops->init(hdmi, hdmi->phy.data);
+	drm_connector_get(connector);
+	scoped_guard(mutex, &hdmi->mutex) {
+		hdmi->curr_conn = connector;
+		if (connector->display_info.is_hdmi) {
+			hdmi->tmds_char_rate = conn_state->hdmi.tmds_char_rate;
+			hdmi->frl_rate_per_lane = conn_state->hdmi.frl_rate_per_lane;
+			hdmi->frl_lanes = conn_state->hdmi.frl_lanes;
+		}
+	}
 
 	dw_hdmi_qp_mod(hdmi, HDCP2_BYPASS, HDCP2_BYPASS, HDCP2LOGIC_CONFIG0);
-	dw_hdmi_qp_mod(hdmi, op_mode, OPMODE_DVI, LINK_CONFIG0);
 
 	drm_atomic_helper_connector_hdmi_update_infoframes(connector, state);
+
+	ret = drm_connector_hdmi_enable_frl(connector, conn_state);
+	if (ret)
+		dev_warn(hdmi->dev, "Failed to enable FRL: %d\n", ret);
 }
 
 static void dw_hdmi_qp_bridge_atomic_disable(struct drm_bridge *bridge,
@@ -586,17 +632,26 @@ static void dw_hdmi_qp_bridge_atomic_disable(struct drm_bridge *bridge,
 	struct dw_hdmi_qp *hdmi = bridge->driver_private;
 	struct drm_connector *connector;
 
+	dw_hdmi_qp_tx_disable(hdmi);
+
 	scoped_guard(mutex, &hdmi->mutex) {
 		if (hdmi->curr_conn) {
 			drm_connector_put(hdmi->curr_conn);
 			hdmi->curr_conn = NULL;
 		}
+		hdmi->tmds_char_rate = 0;
 	}
-
-	hdmi->tmds_char_rate = 0;
 
 	connector = drm_atomic_get_old_connector_for_encoder(state, bridge->encoder);
 	drm_connector_hdmi_disable_scrambling(connector);
+
+	/*
+	 * Stop the FLT work before resetting the cached FRL rate, as the
+	 * latter is used by .hdmi_frl_configure() to decide whether the PHY
+	 * must be reconfigured.
+	 */
+	drm_connector_hdmi_disable_frl(connector);
+	hdmi->frl_rate_per_lane = 0;
 
 	hdmi->phy.ops->disable(hdmi, hdmi->phy.data);
 }
@@ -632,6 +687,109 @@ dw_hdmi_qp_bridge_edid_read(struct drm_bridge *bridge,
 	return drm_edid;
 }
 
+static int dw_hdmi_qp_bridge_frl_configure(struct drm_bridge *bridge,
+					   u8 rate_per_lane, u8 lanes)
+{
+	struct dw_hdmi_qp *hdmi = bridge->driver_private;
+	int ret;
+
+	if (hdmi->frl_rate_per_lane == rate_per_lane && hdmi->frl_lanes == lanes)
+		goto link_config;
+
+	hdmi->phy.ops->disable(hdmi, hdmi->phy.data);
+
+	ret = hdmi->phy.ops->set_frl_rate(hdmi, hdmi->phy.data, rate_per_lane,
+					  lanes);
+	if (ret) {
+		dev_err(hdmi->dev, "Failed to set PHY FRL rate: %d\n", ret);
+		/* Keep PHY power on/off calls balanced */
+		hdmi->phy.ops->init(hdmi, hdmi->phy.data);
+		return ret;
+	}
+
+	ret = hdmi->phy.ops->init(hdmi, hdmi->phy.data);
+	if (ret) {
+		dev_err(hdmi->dev, "Failed to re-init PHY for FRL: %d\n", ret);
+		return ret;
+	}
+
+	hdmi->frl_rate_per_lane = rate_per_lane;
+	hdmi->frl_lanes = lanes;
+
+link_config:
+	dw_hdmi_qp_mod(hdmi, OPMODE_FRL | (lanes == 4 ? OPMODE_FRL_4LANES : 0),
+		       OPMODE_FRL | OPMODE_FRL_4LANES | OPMODE_DVI, LINK_CONFIG0);
+
+	/* Reset the LTP register at the start of every (re)training cycle. */
+	dw_hdmi_qp_write(hdmi, 0, FLT_CONFIG1);
+
+	return 0;
+}
+
+static int dw_hdmi_qp_bridge_frl_set_ltp(struct drm_bridge *bridge,
+					 u8 ln0, u8 ln1, u8 ln2, u8 ln3)
+{
+	struct dw_hdmi_qp *hdmi = bridge->driver_private;
+	u32 flt_cfg;
+
+	flt_cfg = (ln3 << 16) | (ln2 << 12) | (ln1 << 8) | (ln0 << 4) | 0xf;
+
+	dw_hdmi_qp_write(hdmi, flt_cfg, FLT_CONFIG1);
+
+	return 0;
+}
+
+static int dw_hdmi_qp_bridge_frl_tx_start(struct drm_bridge *bridge)
+{
+	struct dw_hdmi_qp *hdmi = bridge->driver_private;
+
+	dw_hdmi_qp_tx_enable(hdmi);
+
+	return 0;
+}
+
+static int dw_hdmi_qp_bridge_frl_tx_stop(struct drm_bridge *bridge)
+{
+	struct dw_hdmi_qp *hdmi = bridge->driver_private;
+
+	dw_hdmi_qp_tx_disable(hdmi);
+
+	dw_hdmi_qp_write(hdmi, AVP_DATAPATH_SWINIT_P, GLOBAL_SWRESET_REQUEST);
+
+	return 0;
+}
+
+static int dw_hdmi_qp_bridge_frl_fallback_tmds(struct drm_bridge *bridge)
+{
+	struct dw_hdmi_qp *hdmi = bridge->driver_private;
+	bool is_hdmi;
+
+	scoped_guard(mutex, &hdmi->mutex) {
+		if (!hdmi->curr_conn)
+			return 0;
+
+		is_hdmi = hdmi->curr_conn->display_info.is_hdmi;
+	}
+
+	dw_hdmi_qp_mod(hdmi, is_hdmi ? 0 : OPMODE_DVI,
+		       OPMODE_DVI | OPMODE_FRL, LINK_CONFIG0);
+
+	dw_hdmi_qp_tx_enable(hdmi);
+
+	return 0;
+}
+
+static int dw_hdmi_qp_bridge_frl_set_ffe_level(struct drm_bridge *bridge,
+					       u8 ffe_level)
+{
+	struct dw_hdmi_qp *hdmi = bridge->driver_private;
+
+	if (!hdmi->phy.ops->set_ffe_level)
+		return -EOPNOTSUPP;
+
+	return hdmi->phy.ops->set_ffe_level(hdmi, hdmi->phy.data, ffe_level);
+}
+
 static int dw_hdmi_qp_bridge_scrambler_enable(struct drm_bridge *bridge)
 {
 	struct dw_hdmi_qp *hdmi = bridge->driver_private;
@@ -656,8 +814,7 @@ static int dw_hdmi_qp_bridge_clear_avi_infoframe(struct drm_bridge *bridge)
 {
 	struct dw_hdmi_qp *hdmi = bridge->driver_private;
 
-	dw_hdmi_qp_mod(hdmi, 0, PKTSCHED_AVI_TX_EN | PKTSCHED_GCP_TX_EN,
-		       PKTSCHED_PKT_EN);
+	dw_hdmi_qp_mod(hdmi, 0, PKTSCHED_AVI_TX_EN, PKTSCHED_PKT_EN);
 
 	return 0;
 }
@@ -689,10 +846,8 @@ static int dw_hdmi_qp_bridge_clear_spd_infoframe(struct drm_bridge *bridge)
 	return 0;
 }
 
-static int dw_hdmi_qp_bridge_clear_audio_infoframe(struct drm_bridge *bridge)
+static int dw_hdmi_qp_clear_audio_infoframe_regs(struct dw_hdmi_qp *hdmi)
 {
-	struct dw_hdmi_qp *hdmi = bridge->driver_private;
-
 	dw_hdmi_qp_mod(hdmi, 0,
 		       PKTSCHED_ACR_TX_EN |
 		       PKTSCHED_AUDS_TX_EN |
@@ -700,6 +855,17 @@ static int dw_hdmi_qp_bridge_clear_audio_infoframe(struct drm_bridge *bridge)
 		       PKTSCHED_PKT_EN);
 
 	return 0;
+}
+
+static int dw_hdmi_qp_bridge_clear_audio_infoframe(struct drm_bridge *bridge)
+{
+	struct dw_hdmi_qp *hdmi = bridge->driver_private;
+
+	guard(mutex)(&hdmi->mutex);
+	if (!hdmi->tmds_char_rate)
+		return 0;
+
+	return dw_hdmi_qp_clear_audio_infoframe_regs(hdmi);
 }
 
 static void dw_hdmi_qp_write_pkt(struct dw_hdmi_qp *hdmi, const u8 *buffer,
@@ -738,8 +904,8 @@ static int dw_hdmi_qp_bridge_write_avi_infoframe(struct drm_bridge *bridge,
 	dw_hdmi_qp_write_infoframe(hdmi, buffer, len, PKT_AVI_CONTENTS0);
 
 	dw_hdmi_qp_mod(hdmi, 0, PKTSCHED_AVI_FIELDRATE, PKTSCHED_PKT_CONFIG1);
-	dw_hdmi_qp_mod(hdmi, PKTSCHED_AVI_TX_EN | PKTSCHED_GCP_TX_EN,
-		       PKTSCHED_AVI_TX_EN | PKTSCHED_GCP_TX_EN, PKTSCHED_PKT_EN);
+	dw_hdmi_qp_mod(hdmi, PKTSCHED_AVI_TX_EN, PKTSCHED_AVI_TX_EN,
+		       PKTSCHED_PKT_EN);
 
 	return 0;
 }
@@ -796,7 +962,11 @@ static int dw_hdmi_qp_bridge_write_audio_infoframe(struct drm_bridge *bridge,
 {
 	struct dw_hdmi_qp *hdmi = bridge->driver_private;
 
-	dw_hdmi_qp_bridge_clear_audio_infoframe(bridge);
+	guard(mutex)(&hdmi->mutex);
+	if (!hdmi->tmds_char_rate)
+		return -EOPNOTSUPP;
+
+	dw_hdmi_qp_clear_audio_infoframe_regs(hdmi);
 
 	/*
 	 * AUDI_CONTENTS0: { RSV, HB2, HB1, RSV }
@@ -1025,6 +1195,12 @@ static const struct drm_bridge_funcs dw_hdmi_qp_bridge_funcs = {
 	.hpd_enable = dw_hdmi_qp_bridge_hpd_enable,
 	.hpd_disable = dw_hdmi_qp_bridge_hpd_disable,
 	.edid_read = dw_hdmi_qp_bridge_edid_read,
+	.hdmi_frl_configure = dw_hdmi_qp_bridge_frl_configure,
+	.hdmi_frl_set_ltp = dw_hdmi_qp_bridge_frl_set_ltp,
+	.hdmi_frl_tx_start = dw_hdmi_qp_bridge_frl_tx_start,
+	.hdmi_frl_tx_stop = dw_hdmi_qp_bridge_frl_tx_stop,
+	.hdmi_frl_fallback_tmds = dw_hdmi_qp_bridge_frl_fallback_tmds,
+	.hdmi_frl_set_ffe_level = dw_hdmi_qp_bridge_frl_set_ffe_level,
 	.hdmi_scrambler_enable = dw_hdmi_qp_bridge_scrambler_enable,
 	.hdmi_scrambler_disable = dw_hdmi_qp_bridge_scrambler_disable,
 	.hdmi_clear_avi_infoframe = dw_hdmi_qp_bridge_clear_avi_infoframe,
@@ -1162,9 +1338,15 @@ struct dw_hdmi_qp *dw_hdmi_qp_bind(struct platform_device *pdev,
 
 	if (hdmi->no_hpd) {
 		hdmi->bridge.supported_hdmi_ver = HDMI_VERSION_1_4;
-	} else {
+	} else if (!plat_data->phy_ops->set_frl_rate) {
 		hdmi->bridge.supported_hdmi_ver = HDMI_VERSION_2_0;
 		hdmi->bridge.ops |= DRM_BRIDGE_OP_HPD;
+	} else {
+		hdmi->bridge.supported_hdmi_ver = HDMI_VERSION_2_1;
+		hdmi->bridge.ops |= DRM_BRIDGE_OP_HPD;
+		hdmi->bridge.max_frl_rate_per_lane = plat_data->max_frl_rate_per_lane;
+		hdmi->bridge.max_frl_lanes = plat_data->max_frl_lanes;
+		hdmi->bridge.max_ffe_level = plat_data->max_ffe_level;
 	}
 
 	if (plat_data->supported_formats)
