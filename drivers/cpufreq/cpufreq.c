@@ -1413,6 +1413,26 @@ static int cpufreq_policy_init_qos(struct cpufreq_policy *policy)
 	return 0;
 }
 
+static void cpufreq_recheck_initial_freq(struct cpufreq_policy *policy)
+{
+	unsigned int freq = cpufreq_driver->get(policy->cpu);
+	int ret;
+
+	if (!freq) {
+		pr_warn("CPU%u: cannot read frequency on resume\n", policy->cpu);
+		return;
+	}
+
+	policy->cur = freq;
+	if (cpufreq_frequency_table_get_index(policy, freq) != -EINVAL)
+		return;
+
+	ret = __cpufreq_driver_target(policy, freq - 1, CPUFREQ_RELATION_L);
+	if (ret)
+		pr_warn("CPU%u: frequency correction on resume failed: %d\n",
+			policy->cpu, ret);
+}
+
 static int cpufreq_policy_online(struct cpufreq_policy *policy,
 				 unsigned int cpu, bool new_policy)
 {
@@ -1524,7 +1544,14 @@ static int cpufreq_policy_online(struct cpufreq_policy *policy,
 
 		/* Are we running at unknown frequency ? */
 		ret = cpufreq_frequency_table_get_index(policy, old_freq);
-		if (ret == -EINVAL) {
+		if (ret == -EINVAL && policy->suspended && cpufreq_driver->get) {
+			/*
+			 * Secondary CPUs come online before device IRQs are
+			 * restored. Defer transitions that may need an IRQ-driven
+			 * regulator bus until the policy resumes.
+			 */
+			policy->freq_check_pending = true;
+		} else if (ret == -EINVAL) {
 			ret = __cpufreq_driver_target(policy, old_freq - 1,
 						      CPUFREQ_RELATION_L);
 
@@ -2012,11 +2039,15 @@ suspend:
 
 static void cpufreq_resume_policy(struct cpufreq_policy *policy, bool start)
 {
+	bool check_freq;
+
 	guard(cpufreq_policy_write)(policy);
 
 	if (!policy->suspended)
 		return;
 
+	check_freq = policy->freq_check_pending;
+	policy->freq_check_pending = false;
 	policy->suspended = false;
 
 	if (policy_is_inactive(policy)) {
@@ -2030,6 +2061,9 @@ static void cpufreq_resume_policy(struct cpufreq_policy *policy, bool start)
 
 	if (!start)
 		return;
+
+	if (check_freq)
+		cpufreq_recheck_initial_freq(policy);
 
 	/*
 	 * Force executing the driver .target() callback, if present, in the

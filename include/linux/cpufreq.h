@@ -152,6 +152,9 @@ struct cpufreq_policy {
 	/* The policy has been suspended. */
 	bool			suspended;
 
+	/* Off-table frequency seen while reactivating a suspended policy. */
+	bool			freq_check_pending;
+
 	 /* Cached frequency lookup from cpufreq_driver_resolve_freq. */
 	unsigned int cached_target_freq;
 	unsigned int cached_resolved_idx;
