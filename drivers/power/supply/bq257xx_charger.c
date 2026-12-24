@@ -17,6 +17,7 @@
 #include <linux/power_supply.h>
 #include <linux/property.h>
 #include <linux/regmap.h>
+#include <linux/timekeeping.h>
 #include <linux/types.h>
 #include <linux/workqueue.h>
 
@@ -59,7 +60,11 @@ struct bq257xx_chip_info {
 struct sc8886_session {
 	struct delayed_work monitor;
 	const char *battery_model;
-	int min_voltage_uv;
+	int precharge_uv;
+	int precharge_ua;
+	time64_t precharge_deadline;
+	bool precharging;
+	bool precharge_timed_out;
 	int temp_min;
 	int temp_max;
 	enum {
@@ -81,7 +86,7 @@ struct sc8886_session {
 	bool inhibited;
 	bool full;
 	bool active;
-	bool fast_charge_seen;
+	bool charging_seen;
 	bool fault;
 	bool inhibit_failed;
 	bool suspended;
@@ -713,7 +718,7 @@ static int sc8886_inhibit(struct bq257xx_chg *pdata)
 	int ret, err;
 
 	pdata->session.active = false;
-	pdata->session.fast_charge_seen = false;
+	pdata->session.charging_seen = false;
 	ret = regmap_set_bits(map, BQ25703_CHARGE_OPTION_0,
 			      SC8886_CHRG_INHIBIT | SC8886_EN_IDPM);
 	err = regmap_clear_bits(map, BQ25703_CHARGE_CURRENT, BQ25703_ICHG_MASK);
@@ -1380,8 +1385,14 @@ static int bq257xx_charger_init(struct power_supply *psy)
 #define SC8886_WDT		FIELD_PREP(BQ25703_WDTMR_ADJ_MASK, BQ25703_WDTMR_5_SEC)
 
 /* Positive results are policy decisions, never errors from a supplier. */
-#define SC8886_THERMAL_PAUSE	1
+#define SC8886_PAUSE		1
 #define SC8886_RESELECT		2
+
+/* Supervised 3S recovery, not autonomous wake-up of a silent pack. */
+#define SC8886_RECOVERY_MIN_UV	9000000
+#define SC8886_RECOVERY_MAX_UA	128000
+#define SC8886_RECOVERY_SECONDS	(30 * 60)
+#define SC8886_RECOVERY_HYST_UV	200000
 
 /* SBS temperatures are in tenths of a degree Celsius. */
 #define SC8886_COOL_TEMP	100
@@ -1413,9 +1424,11 @@ static void sc8886_update_zone(struct sc8886_session *s, int temp)
 }
 
 static int sc8886_check_pack(struct sc8886_session *s, struct power_supply *bat,
-			     int *max_ua, int *target_uv)
+			     int *max_ua, int *target_uv, bool *precharge)
 {
 	union power_supply_propval val;
+	int min_uv = s->precharge_ua ? SC8886_RECOVERY_MIN_UV : s->precharge_uv;
+	bool can_wait = s->precharge_ua && !s->current_ua;
 	int ret, temp, voltage, old_zone;
 
 	ret = power_supply_get_property(bat, POWER_SUPPLY_PROP_PRESENT, &val);
@@ -1427,19 +1440,28 @@ static int sc8886_check_pack(struct sc8886_session *s, struct power_supply *bat,
 	ret = power_supply_get_property(bat, POWER_SUPPLY_PROP_CAPACITY, &val);
 	if (ret)
 		return ret;
-	if (val.intval <= 0 || val.intval > 100) {
+	if (val.intval < 0 || val.intval > 100) {
 		dev_warn_ratelimited(&bat->dev, "Invalid capacity: %d%%\n", val.intval);
 		return -ERANGE;
 	}
 	if (val.intval >= s->end_threshold ||
 	    (s->full && val.intval > max(1, s->end_threshold - SC8886_RECHARGE_DELTA)))
 		return -EALREADY;
+	*precharge = !val.intval;
 	ret = power_supply_get_property(bat, POWER_SUPPLY_PROP_CAPACITY_LEVEL, &val);
 	if (ret)
 		return ret;
 	if (val.intval == POWER_SUPPLY_CAPACITY_LEVEL_FULL)
 		return -EALREADY;
-	if (val.intval != POWER_SUPPLY_CAPACITY_LEVEL_NORMAL)
+	/* Wait for SBS initialization only while no current is staged. */
+	if (can_wait && val.intval == POWER_SUPPLY_CAPACITY_LEVEL_UNKNOWN)
+		return -EAGAIN;
+	/* SBS FULLY_DISCHARGED is not a request to terminate charging. */
+	if (val.intval == POWER_SUPPLY_CAPACITY_LEVEL_CRITICAL)
+		*precharge = true;
+	else if (val.intval != POWER_SUPPLY_CAPACITY_LEVEL_NORMAL)
+		return -EPERM;
+	if (*precharge && !s->precharge_ua)
 		return -EPERM;
 	/* Generic SBS reports UNKNOWN when no specific alarm is asserted. */
 	ret = power_supply_get_property(bat, POWER_SUPPLY_PROP_HEALTH, &val);
@@ -1454,11 +1476,17 @@ static int sc8886_check_pack(struct sc8886_session *s, struct power_supply *bat,
 	if (ret)
 		return ret;
 	voltage = val.intval;
-	if (voltage < s->min_voltage_uv || voltage >= s->voltage_uv) {
+	/* Allow load sag to settle on external power, with ICHG still zero. */
+	if (can_wait && voltage > 0 && voltage < min_uv)
+		return -EAGAIN;
+	if (voltage < min_uv || voltage >= s->voltage_uv) {
 		dev_warn_ratelimited(&bat->dev, "Pack voltage %d uV outside [%d, %d)\n",
-				     voltage, s->min_voltage_uv, s->voltage_uv);
+				     voltage, min_uv, s->voltage_uv);
 		return -ERANGE;
 	}
+	if (voltage < s->precharge_uv ||
+	    (s->precharge_deadline && voltage < s->precharge_uv + SC8886_RECOVERY_HYST_UV))
+		*precharge = true;
 	ret = power_supply_get_property(bat, POWER_SUPPLY_PROP_CURRENT_NOW, &val);
 	if (ret)
 		return ret;
@@ -1474,13 +1502,15 @@ static int sc8886_check_pack(struct sc8886_session *s, struct power_supply *bat,
 		dev_info_ratelimited(&bat->dev, "Charge zone %d -> %d at %d deci-C\n",
 				     old_zone, s->zone, temp);
 	if (s->zone == SC8886_COLD || s->zone == SC8886_HOT)
-		return SC8886_THERMAL_PAUSE;
+		return SC8886_PAUSE;
 	if (!s->active && val.intval > 0)
 		return -EAGAIN;
 
 	ret = power_supply_get_property(bat, POWER_SUPPLY_PROP_CONSTANT_CHARGE_CURRENT_MAX, &val);
 	if (ret)
 		return ret;
+	if (can_wait && *precharge && !val.intval)
+		return -EAGAIN;
 	if (val.intval < BQ25703_ICHG_MIN_UA || val.intval >= U16_MAX * 1000) {
 		dev_warn_ratelimited(&bat->dev, "Invalid charge request: %d uA\n", val.intval);
 		return -ERANGE;
@@ -1489,12 +1519,20 @@ static int sc8886_check_pack(struct sc8886_session *s, struct power_supply *bat,
 	ret = power_supply_get_property(bat, POWER_SUPPLY_PROP_CONSTANT_CHARGE_VOLTAGE_MAX, &val);
 	if (ret)
 		return ret;
-	if (val.intval != s->voltage_uv) {
-		dev_warn_ratelimited(&bat->dev, "Pack requests %d uV, expected %d uV\n",
-				     val.intval, s->voltage_uv);
+	if (can_wait && *precharge && !val.intval)
+		return -EAGAIN;
+	/* A reduced SBS voltage must never qualify the pack for fast charge. */
+	if (val.intval < min_uv || val.intval > s->voltage_uv ||
+	    (val.intval != s->voltage_uv && !*precharge && !s->precharge_deadline)) {
+		dev_warn_ratelimited(&bat->dev, "Invalid charge request: %d uV\n", val.intval);
 		return -ERANGE;
 	}
-	*target_uv = s->voltage_uv;
+	*target_uv = rounddown(val.intval, SC8886_CHARGE_VOLT_STEP_UV);
+	if (*target_uv < s->voltage_uv) {
+		*precharge = true;
+		if (voltage >= *target_uv)
+			return SC8886_PAUSE;
+	}
 	if (s->zone == SC8886_WARM) {
 		/* Limit the 3S pack to 4.1 V per cell, rounded down. */
 		*target_uv = min(*target_uv, rounddown(12300000, SC8886_CHARGE_VOLT_STEP_UV));
@@ -1502,7 +1540,7 @@ static int sc8886_check_pack(struct sc8886_session *s, struct power_supply *bat,
 			s->warm_full = true;
 		/* Do not cycle on voltage relaxation while still warm. */
 		if (s->warm_full)
-			return SC8886_THERMAL_PAUSE;
+			return SC8886_PAUSE;
 	}
 
 	return 0;
@@ -1519,7 +1557,7 @@ static int sc8886_available_current(struct sc8886_session *s, int ua)
 	return rounddown(uw / (s->voltage_uv / 1000) * 1000, BQ25703_ICHG_STEP_UA);
 }
 
-static int sc8886_check_hardware(struct bq257xx_chg *pdata)
+static int sc8886_check_hardware(struct bq257xx_chg *pdata, bool precharge)
 {
 	struct regmap *map = pdata->bq->regmap;
 	unsigned int status;
@@ -1536,13 +1574,15 @@ static int sc8886_check_hardware(struct bq257xx_chg *pdata)
 	if (ret)
 		return ret;
 	if (!(status & BQ25703_STS_AC_STAT) ||
-	    (status & (SC8886_STATUS_FAULTS | SC8886_STATUS_OTG | BQ25703_STS_IN_PCHRG))) {
+	    (status & (SC8886_STATUS_FAULTS | SC8886_STATUS_OTG)) ||
+	    ((status & BQ25703_STS_IN_PCHRG) &&
+	     (!precharge || (status & BQ25703_STS_IN_FCHRG)))) {
 		dev_warn_ratelimited(pdata->dev, "Unexpected charger status: %#x\n", status);
 		return -EIO;
 	}
 
-	/* The hardware may enter fast charge after the session starts. */
-	pdata->session.fast_charge_seen = status & BQ25703_STS_IN_FCHRG;
+	/* Either phase can start after charging is enabled. */
+	pdata->session.charging_seen = status & (BQ25703_STS_IN_FCHRG | BQ25703_STS_IN_PCHRG);
 	return 0;
 }
 
@@ -1554,16 +1594,17 @@ static int sc8886_check_session(struct bq257xx_chg *pdata)
 	union power_supply_propval val;
 	int ret, ua, max_ua, target_uv, thermal_ua;
 	int old_zone = s->zone;
+	bool precharge;
 
 	/* Look up the gauge only on demand: it depends on this supply at probe. */
 	bat = power_supply_get_by_reference(dev_fwnode(pdata->dev), "southchip,fuel-gauge");
 	if (IS_ERR_OR_NULL(bat))
 		return bat ? PTR_ERR(bat) : -EAGAIN;
-	ret = sc8886_check_pack(s, bat, &max_ua, &target_uv);
+	ret = sc8886_check_pack(s, bat, &max_ua, &target_uv, &precharge);
 	power_supply_put(bat);
 	/* A simultaneous hardware trip must not become an automatic retry. */
-	if (ret == SC8886_THERMAL_PAUSE && s->current_ua)
-		return sc8886_check_hardware(pdata) ?: ret;
+	if (ret == SC8886_PAUSE && s->current_ua)
+		return sc8886_check_hardware(pdata, s->precharging) ?: ret;
 	if (ret)
 		return ret;
 
@@ -1579,14 +1620,25 @@ static int sc8886_check_session(struct bq257xx_chg *pdata)
 	ret = bq25703_get_iindpm(pdata, &ua);
 	if (ret || ua > s->input_ua)
 		return ret ?: -ENOLINK;
-	/* A lower input or pack ceiling is not a thermal transition. */
-	max_ua = min3(max_ua, s->limit_ua, sc8886_available_current(s, ua));
-	if (!max_ua || s->current_ua > max_ua)
+	/* Keep loss of input headroom distinct from a new SBS request. */
+	ua = min(s->limit_ua, sc8886_available_current(s, ua));
+	if (!ua || s->current_ua > ua || (!precharge && s->current_ua > max_ua))
 		return -ENOSPC;
+	max_ua = min(max_ua, ua);
 
-	ret = sc8886_check_hardware(pdata);
+	ret = sc8886_check_hardware(pdata, precharge || (s->active && s->precharging));
 	if (ret)
 		return ret;
+
+	if (precharge) {
+		if (s->precharge_deadline &&
+		    ktime_get_boottime_seconds() >= s->precharge_deadline) {
+			s->precharge_timed_out = true;
+			dev_warn_ratelimited(pdata->dev, "Precharge timed out; disconnect input\n");
+			return -ETIMEDOUT;
+		}
+		max_ua = min(max_ua, s->precharge_ua);
+	}
 
 	thermal_ua = pdata->ichg_max;
 	if (s->zone == SC8886_COOL)
@@ -1595,13 +1647,15 @@ static int sc8886_check_session(struct bq257xx_chg *pdata)
 		thermal_ua /= 2;
 	thermal_ua = rounddown(thermal_ua, BQ25703_ICHG_STEP_UA);
 	if (!thermal_ua)
-		return SC8886_THERMAL_PAUSE;
+		return SC8886_PAUSE;
 
 	/* Never replace settings in place, even on the final pre-enable check. */
 	if (s->current_ua) {
-		if (old_zone != s->zone || s->target_uv != target_uv)
+		if (old_zone != s->zone || s->target_uv != target_uv ||
+		    s->precharging != precharge || s->current_ua > max_ua)
 			return SC8886_RESELECT;
 	} else {
+		s->precharging = precharge;
 		s->current_ua = min(max_ua, thermal_ua);
 		s->target_uv = target_uv;
 	}
@@ -1647,6 +1701,11 @@ static int sc8886_start(struct bq257xx_chg *pdata)
 		ret = regmap_clear_bits(map, BQ25703_CHARGE_OPTION_0, SC8886_CHRG_INHIBIT);
 	ret = ret ?: sc8886_check_settings(pdata, false);
 	s->active = !ret;
+	/* Keep the same deadline across input notifications and reselection. */
+	if (s->active && s->precharging && !s->precharge_deadline)
+		s->precharge_deadline = ktime_get_boottime_seconds() + SC8886_RECOVERY_SECONDS;
+	else if (s->active && !s->precharging)
+		s->precharge_deadline = 0;
 	return ret;
 }
 
@@ -1676,7 +1735,7 @@ static void sc8886_monitor(struct work_struct *work)
 		return;
 
 	was_active = s->active;
-	was_charging = s->fast_charge_seen;
+	was_charging = s->charging_seen;
 	if (!was_active) {
 		if (s->fault)
 			return;
@@ -1684,7 +1743,7 @@ static void sc8886_monitor(struct work_struct *work)
 	}
 
 	ret = s->fault ? -EIO : sc8886_check_session(pdata);
-	if (ret == SC8886_THERMAL_PAUSE || ret == SC8886_RESELECT) {
+	if (ret == SC8886_PAUSE || ret == SC8886_RESELECT) {
 		if (was_active) {
 			int err = sc8886_check_settings(pdata, false);
 
@@ -1693,7 +1752,7 @@ static void sc8886_monitor(struct work_struct *work)
 				goto fault;
 			}
 		}
-		goto thermal;
+		goto recheck;
 	}
 	if (ret == -EALREADY) {
 		s->full = true;
@@ -1720,15 +1779,15 @@ static void sc8886_monitor(struct work_struct *work)
 					       SC8886_CHARGE_VOLT_MASK, s->target_uv / 1000);
 	} else {
 		ret = sc8886_start(pdata);
-		if (ret == SC8886_THERMAL_PAUSE || ret == SC8886_RESELECT)
-			goto thermal;
+		if (ret == SC8886_PAUSE || ret == SC8886_RESELECT)
+			goto recheck;
 	}
 	if (ret)
 		goto fault;
 	sc8886_queue_check(s, 500);
 	goto notify;
 
-thermal:
+recheck:
 	/* A second sample in sc8886_start() can veto an already staged ICHG. */
 	if ((was_active || s->current_ua) && sc8886_inhibit(pdata))
 		goto notify;
@@ -1740,7 +1799,7 @@ fault:
 	sc8886_inhibit(pdata);
 	dev_warn_ratelimited(pdata->dev, "Charging inhibited: %pe\n", ERR_PTR(ret));
 notify:
-	if (was_active != s->active || was_charging != s->fast_charge_seen)
+	if (was_active != s->active || was_charging != s->charging_seen)
 		power_supply_changed(pdata->charger);
 }
 
@@ -1794,7 +1853,12 @@ static int sc8886_input_init(struct power_supply *psy)
 	pdata->ichg_max = rounddown(info->constant_charge_current_max_ua, BQ25703_ICHG_STEP_UA);
 	s->limit_ua = pdata->ichg_max;
 	s->voltage_uv = info->constant_charge_voltage_max_uv;
-	s->min_voltage_uv = info->precharge_voltage_max_uv;
+	s->precharge_uv = info->precharge_voltage_max_uv;
+	/* Only opt in the 3S profile. Older firmware allows fast charge only. */
+	if (s->voltage_uv == 13200000 && s->precharge_uv > SC8886_RECOVERY_MIN_UV &&
+	    info->precharge_current_ua >= BQ25703_ICHG_MIN_UA)
+		s->precharge_ua = rounddown(min(info->precharge_current_ua, SC8886_RECOVERY_MAX_UA),
+					    BQ25703_ICHG_STEP_UA);
 	s->temp_min = info->temp_alert_min * 10;
 	s->temp_max = info->temp_alert_max * 10;
 	s->end_threshold = 100;
@@ -1841,8 +1905,11 @@ static void sc8886_power_changed(struct power_supply *psy)
 		/* Do not clear a trip on a mere change of the PD contract. */
 		if (!ret && !s->input_ua &&
 		    !power_supply_get_property_from_supplier(psy, POWER_SUPPLY_PROP_ONLINE,
-							     &online) && !online.intval)
+							     &online) && !online.intval) {
 			s->fault = false;
+			s->precharge_deadline = 0;
+			s->precharge_timed_out = false;
+		}
 		if (!ret)
 			sc8886_queue_check(s, 1000);
 	}
@@ -1916,6 +1983,9 @@ static int sc8886_set_property(struct power_supply *psy, enum power_supply_prope
 		if (value != POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO &&
 		    value != POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE)
 			return -EINVAL;
+		/* Only a verified disconnect can clear a recovery timeout. */
+		if (value == POWER_SUPPLY_CHARGE_BEHAVIOUR_AUTO && s->precharge_timed_out)
+			return -ETIMEDOUT;
 		s->inhibited = value == POWER_SUPPLY_CHARGE_BEHAVIOUR_INHIBIT_CHARGE;
 		if (!s->inhibited)
 			s->fault = false;
