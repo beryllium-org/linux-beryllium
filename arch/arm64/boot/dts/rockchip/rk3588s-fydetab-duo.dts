@@ -96,6 +96,7 @@
 		charge-full-design-microamp-hours = <3400000>;
 		constant-charge-current-max-microamp = <2496000>;
 		constant-charge-voltage-max-microvolt = <13200000>;
+		precharge-current-microamp = <128000>;
 		precharge-upper-limit-microvolt = <10000000>;
 		alert-celsius = <0 50>;
 	};
