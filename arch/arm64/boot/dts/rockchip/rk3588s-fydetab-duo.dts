@@ -302,6 +302,31 @@
 		pinctrl-0 = <&batt_in_en>;
 	};
 
+	/* Leave the fingerprint enables untouched pending sequencing checks. */
+	vcc_fp_1v8: regulator-fp-1v8 {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc_fp_1v8";
+		regulator-min-microvolt = <1800000>;
+		regulator-max-microvolt = <1800000>;
+		enable-active-high;
+		gpio = <&gpio1 RK_PB0 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&fp_1v8_en>;
+		status = "disabled";
+	};
+
+	vcc_fp_2v8: regulator-fp-2v8 {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc_fp_2v8";
+		regulator-min-microvolt = <2800000>;
+		regulator-max-microvolt = <2800000>;
+		enable-active-high;
+		gpio = <&gpio1 RK_PA7 GPIO_ACTIVE_HIGH>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&fp_2v8_en>;
+		status = "disabled";
+	};
+
 	/* The system 5 V switch is independent of the USB-C boost output. */
 	vcc5v0_sys: regulator-vcc5v0-sys {
 		compatible = "regulator-fixed";
@@ -737,6 +762,24 @@
 };
 
 &pinctrl {
+	fingerprint {
+		fp_1v8_en: fp-1v8-en {
+			rockchip,pins = <1 RK_PB0 RK_FUNC_GPIO &pcfg_pull_none>;
+		};
+
+		fp_2v8_en: fp-2v8-en {
+			rockchip,pins = <1 RK_PA7 RK_FUNC_GPIO &pcfg_pull_none>;
+		};
+
+		fp_irq: fp-irq {
+			rockchip,pins = <3 RK_PB0 RK_FUNC_GPIO &pcfg_pull_none>;
+		};
+
+		fp_reset: fp-reset {
+			rockchip,pins = <3 RK_PB1 RK_FUNC_GPIO &pcfg_pull_down>;
+		};
+	};
+
 	headphone {
 		hp_det: hp-det {
 			rockchip,pins = <1 RK_PC0 RK_FUNC_GPIO &pcfg_pull_none>;
@@ -1221,6 +1264,28 @@
 	};
 };
 
+/* Enable together with vcc_fp_1v8 and vcc_fp_2v8 for identification. */
+&spi3 {
+	num-cs = <1>;
+	pinctrl-0 = <&spi3m1_cs0 &spi3m1_pins>;
+	status = "disabled";
+
+	fingerprint@0 {
+		compatible = "microarray,microarray-fp";
+		reg = <0>;
+		interrupt-parent = <&gpio3>;
+		interrupts = <RK_PB0 IRQ_TYPE_EDGE_RISING>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&fp_irq &fp_reset>;
+		reset-gpios = <&gpio3 RK_PB1 GPIO_ACTIVE_LOW>;
+		spi-cpha;
+		spi-cpol;
+		spi-max-frequency = <4000000>;
+		vddio-supply = <&vcc_fp_1v8>;
+		vdda-supply = <&vcc_fp_2v8>;
+	};
+};
+
 &tsadc {
 	status = "okay";
 };
@@ -1391,6 +1456,6 @@
  * Remaining board support:
  *  - VOP2 DSC encoding and compressed video transport through DSI2
  *  - LTE modem power sequencing (gpio3 A0/A1/A4/A5), no pcie consumer yet
- *  - fingerprint reader on spi3 (vendor microarray driver)
+ *  - fingerprint power sequencing, capture and matching
  *  - headset remote buttons on SARADC channel 3
  */

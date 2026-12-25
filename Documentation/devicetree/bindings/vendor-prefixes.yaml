@@ -1091,6 +1091,8 @@ patternProperties:
     description: Methode Electronics, Inc.
   "^micrel,.*":
     description: Micrel Inc.
+  "^microarray,.*":
+    description: MicroArray fingerprint sensors
   "^microchip,.*":
     description: Microchip Technology Inc.
   "^microcrystal,.*":

@@ -583,6 +583,18 @@ config TC9564_PCI
 	  quirk causes the ranges property in the endpoint's devicetree
 	  node to be updated dynamically.
 
+config MICROARRAY_FINGERPRINT
+	tristate "MicroArray SPI fingerprint sensor identification"
+	depends on SPI && OF && GPIOLIB && REGULATOR
+	help
+	  Power up a MicroArray fingerprint sensor, wait for reset to
+	  complete and report its chip ID before powering it down.
+	  This is for board bring-up only. It does not expose fingerprint
+	  images or provide an authentication interface.
+
+	  To compile this driver as a module, choose M here: the module
+	  will be called microarray-fp.
+
 source "drivers/misc/c2port/Kconfig"
 source "drivers/misc/eeprom/Kconfig"
 source "drivers/misc/cb710/Kconfig"
