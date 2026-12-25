@@ -378,12 +378,18 @@ get_ref_buf(struct rkvdec_ctx *ctx, struct vb2_v4l2_buffer *dst, u64 timestamp)
 	return vb2_to_rkvdec_decoded_buf(buf);
 }
 
-static dma_addr_t get_mv_base_addr(struct rkvdec_decoded_buffer *buf)
+static dma_addr_t get_mv_base_addr(struct rkvdec_ctx *ctx,
+				   struct rkvdec_decoded_buffer *buf)
 {
 	unsigned int aligned_pitch, aligned_height, yuv_len;
 
 	aligned_height = round_up(buf->vp9.height, 64);
-	aligned_pitch = round_up(buf->vp9.width * buf->vp9.bit_depth, 512) / 8;
+	/*
+	 * Use the stride of the CAPTURE format. Rounding width * bit_depth up
+	 * to 512 bits gives 2432 bytes for a 1920 pixel NV15 line, but the
+	 * buffer has 2400.
+	 */
+	aligned_pitch = ctx->decoded_fmt.fmt.pix_mp.plane_fmt[0].bytesperline;
 	yuv_len = (aligned_height * aligned_pitch * 3) / 2;
 
 	return vb2_dma_contig_plane_dma_addr(&buf->base.vb.vb2_buf, 0) +
@@ -434,8 +440,7 @@ static void config_ref_registers(struct rkvdec_ctx *ctx,
 	if (&ref_buf->base.vb == run->base.bufs.dst)
 		return;
 
-	aligned_pitch = round_up(ref_buf->vp9.width * ref_buf->vp9.bit_depth,
-				 512) / 8;
+	aligned_pitch = ctx->decoded_fmt.fmt.pix_mp.plane_fmt[0].bytesperline;
 	y_len = aligned_height * aligned_pitch;
 
 	switch (i) {
@@ -544,8 +549,7 @@ static void rkvdec_write_regs(struct rkvdec_ctx *ctx)
 static void config_registers(struct rkvdec_ctx *ctx,
 			     const struct rkvdec_vp9_run *run)
 {
-	unsigned int y_len, bit_depth;
-	unsigned int aligned_height, aligned_pitch, stream_len;
+	unsigned int aligned_height, aligned_pitch, y_len, stream_len;
 	const struct v4l2_ctrl_vp9_frame *dec_params;
 	struct rkvdec_decoded_buffer *ref_bufs[3];
 	struct rkvdec_decoded_buffer *dst, *last, *mv_ref;
@@ -586,12 +590,9 @@ static void config_registers(struct rkvdec_ctx *ctx,
 	regs->common.reg011_important_en.dec_clkgate_e = 1;
 	regs->common.reg011_important_en.dec_timeout_e = 1;
 
-	bit_depth = dec_params->bit_depth;
 	aligned_height = round_up(ctx->decoded_fmt.fmt.pix_mp.height, 64);
 
-	aligned_pitch = round_up(ctx->decoded_fmt.fmt.pix_mp.width *
-				 bit_depth,
-				 512) / 8;
+	aligned_pitch = ctx->decoded_fmt.fmt.pix_mp.plane_fmt[0].bytesperline;
 	y_len = aligned_height * aligned_pitch;
 
 	pixels = ctx->decoded_fmt.fmt.pix_mp.height *
@@ -751,18 +752,46 @@ static void config_registers(struct rkvdec_ctx *ctx,
 	else
 		mv_ref = dst;
 
-	regs->vp9_addr.vp9_refcolmv_base = get_mv_base_addr(mv_ref);
+	regs->vp9_addr.vp9_refcolmv_base = get_mv_base_addr(ctx, mv_ref);
 
 	rkvdec_write_regs(ctx);
+}
+
+static int rkvdec_vp9_check_caps(struct rkvdec_ctx *ctx,
+				 const struct v4l2_ctrl_vp9_frame *frame)
+{
+	/*
+	 * Only 4:2:0 at 8 or 10 bits is supported. Profiles 1 and 3 carry
+	 * other chroma formats, and profile 2 can also be 12-bit.
+	 */
+	if ((frame->profile == 0 && frame->bit_depth == 8) ||
+	    (frame->profile == 2 && frame->bit_depth == 10))
+		return 0;
+
+	dev_dbg(ctx->dev->dev, "unsupported profile %u bit depth %u\n",
+		frame->profile, frame->bit_depth);
+	return -EINVAL;
 }
 
 static int validate_dec_params(struct rkvdec_ctx *ctx,
 			       const struct v4l2_ctrl_vp9_frame *dec_params)
 {
 	unsigned int aligned_width, aligned_height;
+	u32 fourcc;
+	int ret;
 
-	if (dec_params->profile != 0)
+	ret = rkvdec_vp9_check_caps(ctx, dec_params);
+	if (ret)
+		return ret;
+
+	/* The stride comes from the CAPTURE format, so the depth has to match. */
+	fourcc = dec_params->bit_depth == 10 ? V4L2_PIX_FMT_NV15 : V4L2_PIX_FMT_NV12;
+	if (ctx->decoded_fmt.fmt.pix_mp.pixelformat != fourcc) {
+		dev_err_ratelimited(ctx->dev->dev,
+				    "bit depth %u does not match the CAPTURE format\n",
+				    dec_params->bit_depth);
 		return -EINVAL;
+	}
 
 	aligned_width = round_up(dec_params->frame_width_minus_1 + 1, 64);
 	aligned_height = round_up(dec_params->frame_height_minus_1 + 1, 64);
@@ -794,7 +823,9 @@ static int rkvdec_vp9_run_preamble(struct rkvdec_ctx *ctx,
 	int ret;
 
 	/* v4l2-specific stuff */
-	rkvdec_run_preamble(ctx, &run->base);
+	ret = rkvdec_run_preamble(ctx, &run->base);
+	if (ret)
+		return ret;
 
 	ctrl = v4l2_ctrl_find(&ctx->ctrl_hdl,
 			      V4L2_CID_STATELESS_VP9_FRAME);
@@ -1125,7 +1156,31 @@ static int rkvdec_vp9_adjust_fmt(struct rkvdec_ctx *ctx,
 	return 0;
 }
 
+static enum rkvdec_image_fmt
+rkvdec_vp9_get_image_fmt(struct rkvdec_ctx *ctx, struct v4l2_ctrl *ctrl)
+{
+	const struct v4l2_ctrl_vp9_frame *frame = ctrl->p_new.p_vp9_frame;
 
+	if (ctrl->id != V4L2_CID_STATELESS_VP9_FRAME)
+		return RKVDEC_IMG_FMT_ANY;
+
+	switch (frame->bit_depth) {
+	case 8:
+		return RKVDEC_IMG_FMT_420_8BIT;
+	case 10:
+		return RKVDEC_IMG_FMT_420_10BIT;
+	default:
+		return RKVDEC_IMG_FMT_ANY;
+	}
+}
+
+static int rkvdec_vp9_try_ctrl(struct rkvdec_ctx *ctx, struct v4l2_ctrl *ctrl)
+{
+	if (ctrl->id == V4L2_CID_STATELESS_VP9_FRAME)
+		return rkvdec_vp9_check_caps(ctx, ctrl->p_new.p_vp9_frame);
+
+	return 0;
+}
 
 const struct rkvdec_coded_fmt_ops rkvdec_vdpu381_vp9_fmt_ops = {
 	.adjust_fmt = rkvdec_vp9_adjust_fmt,
@@ -1133,4 +1188,6 @@ const struct rkvdec_coded_fmt_ops rkvdec_vdpu381_vp9_fmt_ops = {
 	.stop = rkvdec_vp9_stop,
 	.run = rkvdec_vp9_run,
 	.done = rkvdec_vp9_done,
+	.try_ctrl = rkvdec_vp9_try_ctrl,
+	.get_image_fmt = rkvdec_vp9_get_image_fmt,
 };

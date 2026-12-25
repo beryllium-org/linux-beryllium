@@ -295,6 +295,7 @@ static const struct rkvdec_ctrls vdpu38x_hevc_ctrls = {
 static const struct rkvdec_ctrl_desc vdpu381_vp9_ctrl_descs[] = {
 	{
 		.cfg.id = V4L2_CID_STATELESS_VP9_FRAME,
+		.cfg.ops = &rkvdec_ctrl_ops,
 	},
 	{
 		.cfg.id = V4L2_CID_STATELESS_VP9_COMPRESSED_HDR,
@@ -302,8 +303,10 @@ static const struct rkvdec_ctrl_desc vdpu381_vp9_ctrl_descs[] = {
 	{
 		.cfg.id = V4L2_CID_MPEG_VIDEO_VP9_PROFILE,
 		.cfg.min = V4L2_MPEG_VIDEO_VP9_PROFILE_0,
-		.cfg.max = V4L2_MPEG_VIDEO_VP9_PROFILE_0,
+		.cfg.max = V4L2_MPEG_VIDEO_VP9_PROFILE_2,
 		.cfg.def = V4L2_MPEG_VIDEO_VP9_PROFILE_0,
+		/* profiles 1 and 3 are not 4:2:0, VDPU381 cannot decode them */
+		.cfg.menu_skip_mask = BIT(V4L2_MPEG_VIDEO_VP9_PROFILE_1),
 	},
 	{
 		.cfg.id = V4L2_CID_MPEG_VIDEO_VP9_LEVEL,
@@ -468,6 +471,17 @@ static const struct rkvdec_decoded_fmt_desc rkvdec_vp9_decoded_fmts[] = {
 	},
 };
 
+static const struct rkvdec_decoded_fmt_desc vdpu381_vp9_decoded_fmts[] = {
+	{
+		.fourcc = V4L2_PIX_FMT_NV12,
+		.image_fmt = RKVDEC_IMG_FMT_420_8BIT,
+	},
+	{
+		.fourcc = V4L2_PIX_FMT_NV15,
+		.image_fmt = RKVDEC_IMG_FMT_420_10BIT,
+	},
+};
+
 static const struct rkvdec_coded_fmt_desc rkvdec_coded_fmts[] = {
 	{
 		.fourcc = V4L2_PIX_FMT_HEVC_SLICE,
@@ -580,8 +594,8 @@ static const struct rkvdec_coded_fmt_desc vdpu381_coded_fmts[] = {
 		},
 		.ctrls = &vdpu381_vp9_ctrls,
 		.ops = &rkvdec_vdpu381_vp9_fmt_ops,
-		.num_decoded_fmts = ARRAY_SIZE(rkvdec_vp9_decoded_fmts),
-		.decoded_fmts = rkvdec_vp9_decoded_fmts,
+		.num_decoded_fmts = ARRAY_SIZE(vdpu381_vp9_decoded_fmts),
+		.decoded_fmts = vdpu381_vp9_decoded_fmts,
 		.subsystem_flags = VB2_V4L2_FL_SUPPORTS_M2M_HOLD_CAPTURE_BUF,
 	},
 };
@@ -840,6 +854,22 @@ static int rkvdec_s_output_fmt(struct file *file, void *priv,
 	 * Note that this will propagates any size changes to the decoded format.
 	 */
 	ctx->image_fmt = RKVDEC_IMG_FMT_ANY;
+
+	/*
+	 * VP9 carries bit depth in the per-frame header, not in an SPS that is
+	 * set up-front (as HEVC does). If we leave image_fmt as ANY, the CAPTURE
+	 * queue enumerates both NV12 and NV15 before the first frame control is
+	 * seen, which breaks 8-bit zero-copy clients (they end up with a wrong
+	 * import layout -> green frames). Default VP9 to 8-bit/NV12 so only that
+	 * format is exposed until a 10-bit frame switches image_fmt to NV15 via
+	 * the VP9_FRAME control's get_image_fmt() callback.
+	 *
+	 * 8-bit clients that send the header only with a request need the
+	 * default too: leaving ANY is refused while CAPTURE has buffers.
+	 */
+	if (desc->fourcc == V4L2_PIX_FMT_VP9_FRAME)
+		ctx->image_fmt = RKVDEC_IMG_FMT_420_8BIT;
+
 	rkvdec_reset_decoded_fmt(ctx);
 
 	/* Propagate colorspace information to capture. */
@@ -1139,9 +1169,10 @@ static void rkvdec_job_finish(struct rkvdec_dev *rkvdec,
 	rkvdec_job_finish_no_pm(ctx, result);
 }
 
-void rkvdec_run_preamble(struct rkvdec_ctx *ctx, struct rkvdec_run *run)
+int rkvdec_run_preamble(struct rkvdec_ctx *ctx, struct rkvdec_run *run)
 {
 	struct media_request *src_req;
+	int ret = 0;
 
 	memset(run, 0, sizeof(*run));
 
@@ -1151,9 +1182,11 @@ void rkvdec_run_preamble(struct rkvdec_ctx *ctx, struct rkvdec_run *run)
 	/* Apply request(s) controls if needed. */
 	src_req = run->bufs.src->vb2_buf.req_obj.req;
 	if (src_req)
-		v4l2_ctrl_request_setup(src_req, &ctx->ctrl_hdl);
+		ret = v4l2_ctrl_request_setup(src_req, &ctx->ctrl_hdl);
 
 	v4l2_m2m_buf_copy_metadata(run->bufs.src, run->bufs.dst);
+
+	return ret;
 }
 
 void rkvdec_run_postamble(struct rkvdec_ctx *ctx, struct rkvdec_run *run)
@@ -1279,10 +1312,18 @@ static int rkvdec_add_ctrls(struct rkvdec_ctx *ctx,
 
 	for (i = 0; i < ctrls->num_ctrls; i++) {
 		const struct v4l2_ctrl_config *cfg = &ctrls->ctrls[i].cfg;
+		struct v4l2_ctrl *ctrl;
 
-		v4l2_ctrl_new_custom(&ctx->ctrl_hdl, cfg, ctx);
+		ctrl = v4l2_ctrl_new_custom(&ctx->ctrl_hdl, cfg, ctx);
 		if (ctx->ctrl_hdl.error)
 			return ctx->ctrl_hdl.error;
+
+		/*
+		 * Setting the OUTPUT format resets the CAPTURE format, so the
+		 * handler has to run even if the header is still the same.
+		 */
+		if (ctrl && ctrl->ops && ctrl->id == V4L2_CID_STATELESS_VP9_FRAME)
+			ctrl->flags |= V4L2_CTRL_FLAG_EXECUTE_ON_WRITE;
 	}
 
 	return 0;

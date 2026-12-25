@@ -178,7 +178,7 @@ struct rkvdec_aux_buf {
 	enum rkvdec_alloc_type type;
 };
 
-void rkvdec_run_preamble(struct rkvdec_ctx *ctx, struct rkvdec_run *run);
+int rkvdec_run_preamble(struct rkvdec_ctx *ctx, struct rkvdec_run *run);
 void rkvdec_run_postamble(struct rkvdec_ctx *ctx, struct rkvdec_run *run);
 void rkvdec_memcpy_toio(void __iomem *dst, void *src, size_t len);
 void rkvdec_schedule_watchdog(struct rkvdec_dev *rkvdec, u32 timeout_threshold);
