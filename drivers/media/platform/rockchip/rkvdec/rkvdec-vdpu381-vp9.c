@@ -757,13 +757,41 @@ static void config_registers(struct rkvdec_ctx *ctx,
 	rkvdec_write_regs(ctx);
 }
 
+static int rkvdec_vp9_check_caps(struct rkvdec_ctx *ctx,
+				 const struct v4l2_ctrl_vp9_frame *frame)
+{
+	/*
+	 * Only 4:2:0 at 8 or 10 bits is supported. Profiles 1 and 3 carry
+	 * other chroma formats, and profile 2 can also be 12-bit.
+	 */
+	if ((frame->profile == 0 && frame->bit_depth == 8) ||
+	    (frame->profile == 2 && frame->bit_depth == 10))
+		return 0;
+
+	dev_dbg(ctx->dev->dev, "unsupported profile %u bit depth %u\n",
+		frame->profile, frame->bit_depth);
+	return -EINVAL;
+}
+
 static int validate_dec_params(struct rkvdec_ctx *ctx,
 			       const struct v4l2_ctrl_vp9_frame *dec_params)
 {
 	unsigned int aligned_width, aligned_height;
+	u32 fourcc;
+	int ret;
 
-	if (dec_params->profile != 0)
+	ret = rkvdec_vp9_check_caps(ctx, dec_params);
+	if (ret)
+		return ret;
+
+	/* The stride comes from the CAPTURE format, so the depth has to match. */
+	fourcc = dec_params->bit_depth == 10 ? V4L2_PIX_FMT_NV15 : V4L2_PIX_FMT_NV12;
+	if (ctx->decoded_fmt.fmt.pix_mp.pixelformat != fourcc) {
+		dev_err_ratelimited(ctx->dev->dev,
+				    "bit depth %u does not match the CAPTURE format\n",
+				    dec_params->bit_depth);
 		return -EINVAL;
+	}
 
 	aligned_width = round_up(dec_params->frame_width_minus_1 + 1, 64);
 	aligned_height = round_up(dec_params->frame_height_minus_1 + 1, 64);
@@ -1128,7 +1156,13 @@ static int rkvdec_vp9_adjust_fmt(struct rkvdec_ctx *ctx,
 	return 0;
 }
 
+static int rkvdec_vp9_try_ctrl(struct rkvdec_ctx *ctx, struct v4l2_ctrl *ctrl)
+{
+	if (ctrl->id == V4L2_CID_STATELESS_VP9_FRAME)
+		return rkvdec_vp9_check_caps(ctx, ctrl->p_new.p_vp9_frame);
 
+	return 0;
+}
 
 const struct rkvdec_coded_fmt_ops rkvdec_vdpu381_vp9_fmt_ops = {
 	.adjust_fmt = rkvdec_vp9_adjust_fmt,
@@ -1136,4 +1170,5 @@ const struct rkvdec_coded_fmt_ops rkvdec_vdpu381_vp9_fmt_ops = {
 	.stop = rkvdec_vp9_stop,
 	.run = rkvdec_vp9_run,
 	.done = rkvdec_vp9_done,
+	.try_ctrl = rkvdec_vp9_try_ctrl,
 };
