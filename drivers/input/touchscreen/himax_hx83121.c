@@ -808,6 +808,12 @@ static int himax_probe(struct i2c_client *client)
 	 * from 0x900000d0).
 	 */
 	error = himax_enter_safe_mode(ts);
+	if (error == -ENXIO) {
+		/* The controller may NACK during panel power-up on FydeTab Duo. */
+		msleep(500);
+		himax_reset(ts);
+		error = himax_enter_safe_mode(ts);
+	}
 	if (error) {
 		dev_err(dev, "Failed to enter safe mode: %d\n", error);
 		return error;
