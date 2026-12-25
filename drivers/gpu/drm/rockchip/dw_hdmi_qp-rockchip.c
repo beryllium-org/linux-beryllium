@@ -109,7 +109,6 @@ struct rockchip_hdmi_qp {
 	int hpd_irq;
 	int port_id;
 	const struct rockchip_hdmi_qp_ctrl_ops *ctrl_ops;
-	unsigned long long tmds_char_rate;
 };
 
 struct rockchip_hdmi_qp_ctrl_ops {
@@ -236,6 +235,52 @@ dw_hdmi_qp_rockchip_phy_bpc(const struct rockchip_crtc_state *s,
 	return conn_state->hdmi.output_bpc;
 }
 
+static enum phy_hdmi_mode
+dw_hdmi_qp_rockchip_get_phy_cfg(const struct rockchip_crtc_state *s,
+				const struct drm_connector_state *conn_state,
+				union phy_configure_opts *phy_cfg)
+{
+	if (s->frl_enabled) {
+		phy_cfg->hdmi.frl.rate_per_lane = conn_state->hdmi.frl_rate_per_lane;
+		phy_cfg->hdmi.frl.lanes = conn_state->hdmi.frl_lanes;
+
+		return PHY_HDMI_MODE_FRL;
+	}
+
+	phy_cfg->hdmi.tmds_char_rate = conn_state->hdmi.tmds_char_rate;
+	phy_cfg->hdmi.bpc = dw_hdmi_qp_rockchip_phy_bpc(s, conn_state);
+
+	return PHY_HDMI_MODE_TMDS;
+}
+
+/*
+ * VOP2 may use the HDMI PHY PLL as its DCLK source, hence the PHY has to be
+ * configured before the CRTC gets enabled.
+ */
+static void
+dw_hdmi_qp_rockchip_encoder_atomic_mode_set(struct drm_encoder *encoder,
+					    struct drm_crtc_state *crtc_state,
+					    struct drm_connector_state *conn_state)
+{
+	struct rockchip_crtc_state *s = to_rockchip_crtc_state(crtc_state);
+	struct rockchip_hdmi_qp *hdmi = to_rockchip_hdmi_qp(encoder);
+	union phy_configure_opts phy_cfg = {};
+	enum phy_hdmi_mode mode;
+	int ret;
+
+	mode = dw_hdmi_qp_rockchip_get_phy_cfg(s, conn_state, &phy_cfg);
+
+	ret = phy_set_mode_ext(hdmi->phy, PHY_MODE_HDMI, mode);
+	if (ret) {
+		dev_err(hdmi->dev, "Failed to switch phy mode: %d\n", ret);
+		return;
+	}
+
+	ret = phy_configure(hdmi->phy, &phy_cfg);
+	if (ret)
+		dev_err(hdmi->dev, "Failed to configure phy: %d\n", ret);
+}
+
 static int
 dw_hdmi_qp_rockchip_encoder_atomic_check(struct drm_encoder *encoder,
 					 struct drm_crtc_state *crtc_state,
@@ -246,16 +291,10 @@ dw_hdmi_qp_rockchip_encoder_atomic_check(struct drm_encoder *encoder,
 	union phy_configure_opts phy_cfg = {};
 	enum phy_hdmi_mode mode;
 	int ingest_fmt;
-	int ret;
 
 	ingest_fmt = dw_hdmi_qp_rockchip_get_vop_format(encoder, conn_state);
 	if (ingest_fmt < 0)
 		return ingest_fmt;
-
-	if (hdmi->tmds_char_rate == conn_state->hdmi.tmds_char_rate &&
-	    s->output_bpc == conn_state->hdmi.output_bpc &&
-	    s->bus_format == ingest_fmt)
-		return 0;
 
 	switch (ingest_fmt) {
 	case MEDIA_BUS_FMT_RGB888_1X24:
@@ -276,43 +315,21 @@ dw_hdmi_qp_rockchip_encoder_atomic_check(struct drm_encoder *encoder,
 		return -EINVAL;
 	}
 
-	if (conn_state->hdmi.frl_rate_per_lane) {
-		s->frl_enabled = true;
-		mode = PHY_HDMI_MODE_FRL;
-		phy_cfg.hdmi.frl.rate_per_lane = conn_state->hdmi.frl_rate_per_lane;
-		phy_cfg.hdmi.frl.lanes = conn_state->hdmi.frl_lanes;
-	} else {
-		s->frl_enabled = false;
-		mode = PHY_HDMI_MODE_TMDS;
-		phy_cfg.hdmi.tmds_char_rate = conn_state->hdmi.tmds_char_rate;
-		phy_cfg.hdmi.bpc = dw_hdmi_qp_rockchip_phy_bpc(s, conn_state);
-	}
-
-	ret = phy_set_mode_ext(hdmi->phy, PHY_MODE_HDMI, mode);
-	if (ret) {
-		dev_err(hdmi->dev, "Failed to switch phy mode: %d\n", ret);
-		return ret;
-	}
-
-	ret = phy_configure(hdmi->phy, &phy_cfg);
-	if (ret) {
-		dev_err(hdmi->dev, "Failed to configure phy: %d\n", ret);
-		return ret;
-	}
-
-	hdmi->tmds_char_rate = conn_state->hdmi.tmds_char_rate;
-
+	s->frl_enabled = !!conn_state->hdmi.frl_rate_per_lane;
 	s->output_type = DRM_MODE_CONNECTOR_HDMIA;
 	s->output_bpc = conn_state->hdmi.output_bpc;
 	s->bus_format = ingest_fmt;
 
-	return 0;
+	mode = dw_hdmi_qp_rockchip_get_phy_cfg(s, conn_state, &phy_cfg);
+
+	return phy_validate(hdmi->phy, PHY_MODE_HDMI, mode, &phy_cfg);
 }
 
 static const struct
 drm_encoder_helper_funcs dw_hdmi_qp_rockchip_encoder_helper_funcs = {
-	.atomic_enable	= dw_hdmi_qp_rockchip_encoder_atomic_enable,
-	.atomic_check	= dw_hdmi_qp_rockchip_encoder_atomic_check,
+	.atomic_check		= dw_hdmi_qp_rockchip_encoder_atomic_check,
+	.atomic_mode_set	= dw_hdmi_qp_rockchip_encoder_atomic_mode_set,
+	.atomic_enable		= dw_hdmi_qp_rockchip_encoder_atomic_enable,
 };
 
 static int dw_hdmi_qp_rk3588_phy_init(struct dw_hdmi_qp *dw_hdmi, void *data)
