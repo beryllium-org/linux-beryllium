@@ -1139,9 +1139,10 @@ static void rkvdec_job_finish(struct rkvdec_dev *rkvdec,
 	rkvdec_job_finish_no_pm(ctx, result);
 }
 
-void rkvdec_run_preamble(struct rkvdec_ctx *ctx, struct rkvdec_run *run)
+int rkvdec_run_preamble(struct rkvdec_ctx *ctx, struct rkvdec_run *run)
 {
 	struct media_request *src_req;
+	int ret = 0;
 
 	memset(run, 0, sizeof(*run));
 
@@ -1151,9 +1152,11 @@ void rkvdec_run_preamble(struct rkvdec_ctx *ctx, struct rkvdec_run *run)
 	/* Apply request(s) controls if needed. */
 	src_req = run->bufs.src->vb2_buf.req_obj.req;
 	if (src_req)
-		v4l2_ctrl_request_setup(src_req, &ctx->ctrl_hdl);
+		ret = v4l2_ctrl_request_setup(src_req, &ctx->ctrl_hdl);
 
 	v4l2_m2m_buf_copy_metadata(run->bufs.src, run->bufs.dst);
+
+	return ret;
 }
 
 void rkvdec_run_postamble(struct rkvdec_ctx *ctx, struct rkvdec_run *run)

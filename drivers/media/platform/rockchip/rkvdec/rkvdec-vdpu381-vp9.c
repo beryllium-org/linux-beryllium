@@ -795,7 +795,9 @@ static int rkvdec_vp9_run_preamble(struct rkvdec_ctx *ctx,
 	int ret;
 
 	/* v4l2-specific stuff */
-	rkvdec_run_preamble(ctx, &run->base);
+	ret = rkvdec_run_preamble(ctx, &run->base);
+	if (ret)
+		return ret;
 
 	ctrl = v4l2_ctrl_find(&ctx->ctrl_hdl,
 			      V4L2_CID_STATELESS_VP9_FRAME);
