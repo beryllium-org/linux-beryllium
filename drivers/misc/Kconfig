@@ -585,10 +585,11 @@ config TC9564_PCI
 
 config MICROARRAY_FINGERPRINT
 	tristate "MicroArray SPI fingerprint sensor identification"
-	depends on SPI && OF && GPIOLIB && REGULATOR
+	depends on SPI && OF && GPIOLIB && REGULATOR && PINCTRL
 	help
 	  Power up a MicroArray fingerprint sensor, wait for reset to
-	  complete and report its chip ID before powering it down.
+	  complete and read its chip ID. Park the dedicated SPI pins and
+	  release both supplies before reporting a successful probe.
 	  This is for board bring-up only. It does not expose fingerprint
 	  images or provide an authentication interface.
 

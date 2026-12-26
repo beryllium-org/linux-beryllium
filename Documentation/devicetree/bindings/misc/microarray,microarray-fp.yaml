@@ -29,6 +29,17 @@ properties:
     maxItems: 1
     description: Rising edge on the finger detection interrupt line.
 
+  pinctrl-names:
+    items:
+      - const: default
+      - const: active
+
+  pinctrl-0:
+    description: Reset and interrupt pins, with the dedicated SPI pins undriven.
+
+  pinctrl-1:
+    description: Reset and interrupt pins, with the powered reader connected to SPI.
+
   reset-gpios:
     maxItems: 1
     description: Active-low hardware reset.
@@ -43,12 +54,16 @@ properties:
   spi-cpol: true
 
   spi-max-frequency:
+    minimum: 1
     maximum: 6000000
 
 required:
   - compatible
   - reg
   - interrupts
+  - pinctrl-names
+  - pinctrl-0
+  - pinctrl-1
   - reset-gpios
   - vddio-supply
   - vdda-supply
@@ -72,6 +87,9 @@ examples:
             reg = <0>;
             interrupt-parent = <&gpio3>;
             interrupts = <8 IRQ_TYPE_EDGE_RISING>;
+            pinctrl-names = "default", "active";
+            pinctrl-0 = <&fp_irq &fp_reset &fp_spi_off>;
+            pinctrl-1 = <&fp_irq &fp_reset &spi3m1_cs0 &spi3m1_pins>;
             reset-gpios = <&gpio3 9 GPIO_ACTIVE_LOW>;
             spi-cpha;
             spi-cpol;

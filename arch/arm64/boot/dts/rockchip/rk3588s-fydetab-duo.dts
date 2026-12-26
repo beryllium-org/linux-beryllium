@@ -762,7 +762,20 @@
 };
 
 &pinctrl {
+	pcfg_fp_input: pcfg-fp-input {
+		bias-disable;
+		input-enable;
+	};
+
 	fingerprint {
+		fp_spi_off: fp-spi-off {
+			rockchip,pins =
+				<4 RK_PB5 RK_FUNC_GPIO &pcfg_fp_input>,
+				<4 RK_PB6 RK_FUNC_GPIO &pcfg_fp_input>,
+				<4 RK_PB7 RK_FUNC_GPIO &pcfg_fp_input>,
+				<4 RK_PC0 RK_FUNC_GPIO &pcfg_fp_input>;
+		};
+
 		fp_1v8_en: fp-1v8-en {
 			rockchip,pins = <1 RK_PB0 RK_FUNC_GPIO &pcfg_pull_none>;
 		};
@@ -1266,8 +1279,10 @@
 
 /* Enable together with vcc_fp_1v8 and vcc_fp_2v8 for identification. */
 &spi3 {
+	/* Only the reader uses this bus. Let it park the pins without power. */
+	/delete-property/ pinctrl-0;
+	/delete-property/ pinctrl-names;
 	num-cs = <1>;
-	pinctrl-0 = <&spi3m1_cs0 &spi3m1_pins>;
 	status = "disabled";
 
 	fingerprint@0 {
@@ -1275,8 +1290,9 @@
 		reg = <0>;
 		interrupt-parent = <&gpio3>;
 		interrupts = <RK_PB0 IRQ_TYPE_EDGE_RISING>;
-		pinctrl-names = "default";
-		pinctrl-0 = <&fp_irq &fp_reset>;
+		pinctrl-names = "default", "active";
+		pinctrl-0 = <&fp_irq &fp_reset &fp_spi_off>;
+		pinctrl-1 = <&fp_irq &fp_reset &spi3m1_cs0 &spi3m1_pins>;
 		reset-gpios = <&gpio3 RK_PB1 GPIO_ACTIVE_LOW>;
 		spi-cpha;
 		spi-cpol;
