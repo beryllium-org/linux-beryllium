@@ -99,13 +99,15 @@ static u32 vdpu383_colmv_size(u16 width, u16 height)
 }
 
 static void rkvdec_fill_decoded_pixfmt(struct rkvdec_ctx *ctx,
-				       struct v4l2_pix_format_mplane *pix_mp)
+				       struct v4l2_pix_format_mplane *pix_mp,
+				       u32 *colmv_offset)
 {
 	const struct rkvdec_variant *variant = ctx->dev->variant;
 
 	v4l2_fill_pixfmt_mp(pix_mp, pix_mp->pixelformat, pix_mp->width, pix_mp->height);
 
-	ctx->colmv_offset = pix_mp->plane_fmt[0].sizeimage;
+	if (colmv_offset)
+		*colmv_offset = pix_mp->plane_fmt[0].sizeimage;
 
 	pix_mp->plane_fmt[0].sizeimage += variant->ops->colmv_size(pix_mp->width, pix_mp->height);
 }
@@ -124,15 +126,21 @@ static void rkvdec_reset_fmt(struct rkvdec_ctx *ctx, struct v4l2_format *f,
 
 static void rkvdec_reset_decoded_fmt(struct rkvdec_ctx *ctx)
 {
+	const struct v4l2_pix_format_mplane *coded = &ctx->coded_fmt.fmt.pix_mp;
 	struct v4l2_format *f = &ctx->decoded_fmt;
+	struct v4l2_pix_format_mplane *pix_mp = &f->fmt.pix_mp;
 	u32 fourcc;
 
 	fourcc = rkvdec_enum_decoded_fmt(ctx, 0, ctx->image_fmt);
 	rkvdec_reset_fmt(ctx, f, fourcc);
 	f->type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
-	f->fmt.pix_mp.width = ctx->coded_fmt.fmt.pix_mp.width;
-	f->fmt.pix_mp.height = ctx->coded_fmt.fmt.pix_mp.height;
-	rkvdec_fill_decoded_pixfmt(ctx, &f->fmt.pix_mp);
+	pix_mp->width = coded->width;
+	pix_mp->height = coded->height;
+	pix_mp->colorspace = coded->colorspace;
+	pix_mp->xfer_func = coded->xfer_func;
+	pix_mp->ycbcr_enc = coded->ycbcr_enc;
+	pix_mp->quantization = coded->quantization;
+	rkvdec_fill_decoded_pixfmt(ctx, pix_mp, &ctx->colmv_offset);
 }
 
 static int rkvdec_try_ctrl(struct v4l2_ctrl *ctrl)
@@ -718,11 +726,10 @@ static int rkvdec_querycap(struct file *file, void *priv,
 	return 0;
 }
 
-static int rkvdec_try_capture_fmt(struct file *file, void *priv,
-				  struct v4l2_format *f)
+static int rkvdec_prepare_capture_fmt(struct rkvdec_ctx *ctx,
+				      struct v4l2_format *f, u32 *colmv_offset)
 {
 	struct v4l2_pix_format_mplane *pix_mp = &f->fmt.pix_mp;
-	struct rkvdec_ctx *ctx = file_to_rkvdec_ctx(file);
 	const struct rkvdec_coded_fmt_desc *coded_desc;
 
 	/*
@@ -745,10 +752,16 @@ static int rkvdec_try_capture_fmt(struct file *file, void *priv,
 				       &pix_mp->height,
 				       &coded_desc->frmsize);
 
-	rkvdec_fill_decoded_pixfmt(ctx, pix_mp);
+	rkvdec_fill_decoded_pixfmt(ctx, pix_mp, colmv_offset);
 	pix_mp->field = V4L2_FIELD_NONE;
 
 	return 0;
+}
+
+static int rkvdec_try_capture_fmt(struct file *file, void *priv,
+				  struct v4l2_format *f)
+{
+	return rkvdec_prepare_capture_fmt(file_to_rkvdec_ctx(file), f, NULL);
 }
 
 static int rkvdec_try_output_fmt(struct file *file, void *priv,
@@ -796,7 +809,7 @@ static int rkvdec_s_capture_fmt(struct file *file, void *priv,
 	if (vb2_is_busy(vq))
 		return -EBUSY;
 
-	ret = rkvdec_try_capture_fmt(file, priv, f);
+	ret = rkvdec_prepare_capture_fmt(ctx, f, &ctx->colmv_offset);
 	if (ret)
 		return ret;
 
@@ -810,7 +823,6 @@ static int rkvdec_s_output_fmt(struct file *file, void *priv,
 	struct rkvdec_ctx *ctx = file_to_rkvdec_ctx(file);
 	struct v4l2_m2m_ctx *m2m_ctx = ctx->fh.m2m_ctx;
 	const struct rkvdec_coded_fmt_desc *desc;
-	struct v4l2_format *cap_fmt;
 	struct vb2_queue *peer_vq, *vq;
 	int ret;
 
@@ -871,13 +883,6 @@ static int rkvdec_s_output_fmt(struct file *file, void *priv,
 		ctx->image_fmt = RKVDEC_IMG_FMT_420_8BIT;
 
 	rkvdec_reset_decoded_fmt(ctx);
-
-	/* Propagate colorspace information to capture. */
-	cap_fmt = &ctx->decoded_fmt;
-	cap_fmt->fmt.pix_mp.colorspace = f->fmt.pix_mp.colorspace;
-	cap_fmt->fmt.pix_mp.xfer_func = f->fmt.pix_mp.xfer_func;
-	cap_fmt->fmt.pix_mp.ycbcr_enc = f->fmt.pix_mp.ycbcr_enc;
-	cap_fmt->fmt.pix_mp.quantization = f->fmt.pix_mp.quantization;
 
 	/* Enable format specific queue features */
 	vq->subsystem_flags |= desc->subsystem_flags;
