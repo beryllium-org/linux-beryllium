@@ -482,7 +482,13 @@ static irqreturn_t rocket_job_irq_handler_thread(int irq, void *data)
 static irqreturn_t rocket_job_irq_handler(int irq, void *data)
 {
 	struct rocket_core *core = data;
-	u32 raw_status = rocket_pc_readl(core, INTERRUPT_RAW_STATUS);
+	u32 raw_status;
+
+	/* Pairs with the release after enabling the core clocks. */
+	if (!smp_load_acquire(&core->irq_enabled))
+		return IRQ_NONE;
+
+	raw_status = rocket_pc_readl(core, INTERRUPT_RAW_STATUS);
 
 	WARN_ON(raw_status & PC_INTERRUPT_RAW_STATUS_DMA_READ_ERROR);
 	WARN_ON(raw_status & PC_INTERRUPT_RAW_STATUS_DMA_WRITE_ERROR);
@@ -516,6 +522,7 @@ int rocket_job_init(struct rocket_core *core)
 	if (core->irq < 0)
 		return core->irq;
 
+	core->irq_enabled = !IS_ENABLED(CONFIG_PM);
 	ret = devm_request_threaded_irq(core->dev, core->irq,
 					rocket_job_irq_handler,
 					rocket_job_irq_handler_thread,

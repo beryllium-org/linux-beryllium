@@ -45,6 +45,7 @@ struct rocket_core {
 	unsigned int index;
 
 	int irq;
+	bool irq_enabled;
 	void __iomem *pc_iomem;
 	void __iomem *cna_iomem;
 	void __iomem *core_iomem;

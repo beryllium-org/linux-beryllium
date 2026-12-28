@@ -8,6 +8,7 @@
 #include <drm/rocket_accel.h>
 #include <linux/clk.h>
 #include <linux/err.h>
+#include <linux/interrupt.h>
 #include <linux/iommu.h>
 #include <linux/of.h>
 #include <linux/platform_device.h>
@@ -275,6 +276,8 @@ static int rocket_device_runtime_resume(struct device *dev)
 		return err;
 	}
 
+	/* Publish clock enablement before the shared IRQ can touch MMIO. */
+	smp_store_release(&rdev->cores[core].irq_enabled, true);
 	return 0;
 }
 
@@ -288,6 +291,10 @@ static int rocket_device_runtime_suspend(struct device *dev)
 
 	if (!rocket_job_is_idle(&rdev->cores[core]))
 		return -EBUSY;
+
+	/* The IOMMU shares the line, so only quiesce our own handler. */
+	WRITE_ONCE(rdev->cores[core].irq_enabled, false);
+	synchronize_irq(rdev->cores[core].irq);
 
 	clk_bulk_disable_unprepare(ARRAY_SIZE(rdev->cores[core].clks), rdev->cores[core].clks);
 
