@@ -2241,8 +2241,14 @@ static int fw_devlink_create_devlink(struct device *con,
 		}
 
 		if (con != sup_dev && !device_link_add(con, sup_dev, flags)) {
-			dev_err(con, "Failed to create device link (0x%x) with supplier %s for %pfwf\n",
-				flags, dev_name(sup_dev), link->consumer);
+			/* A proxy for a child that will never probe is best effort. */
+			if (con->fwnode != link->consumer &&
+			    fwnode_test_flag(link->consumer, FWNODE_FLAG_NOT_DEVICE))
+				dev_dbg(con, "No proxy link to %s for %pfwf\n",
+					dev_name(sup_dev), link->consumer);
+			else
+				dev_err(con, "Failed to create device link (0x%x) with supplier %s for %pfwf\n",
+					flags, dev_name(sup_dev), link->consumer);
 			ret = -EINVAL;
 		}
 
