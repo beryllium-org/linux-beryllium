@@ -15,7 +15,10 @@
 struct rocket_device {
 	struct drm_device ddev;
 
+	/* Serialize entity registration, job admission and disconnection. */
 	struct mutex sched_lock;
+	struct list_head clients;
+	atomic_t pending_jobs;
 
 	struct rocket_core *cores;
 	unsigned int num_cores;

@@ -47,6 +47,7 @@ int rocket_job_init(struct rocket_core *core);
 void rocket_job_fini(struct rocket_core *core);
 int rocket_job_open(struct rocket_file_priv *rocket_priv);
 void rocket_job_close(struct rocket_file_priv *rocket_priv);
+void rocket_jobs_quiesce(struct rocket_device *rdev);
 int rocket_job_is_idle(struct rocket_core *core);
 
 #endif

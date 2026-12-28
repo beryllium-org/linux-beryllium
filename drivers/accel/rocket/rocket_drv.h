@@ -21,6 +21,7 @@ struct rocket_vm {
 
 struct rocket_file_priv {
 	struct rocket_device *rdev;
+	struct list_head node;
 
 	struct rocket_vm *vm;
 

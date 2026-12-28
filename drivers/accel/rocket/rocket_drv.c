@@ -13,6 +13,7 @@
 #include <linux/of.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
+#include <linux/rwsem.h>
 
 #include "rocket_device.h"
 #include "rocket_drv.h"
@@ -26,6 +27,9 @@
 static struct platform_device *drm_dev;
 static struct rocket_device *rdev;
 static void *rdev_group;
+
+/* Keep the set of schedulers stable while creating or closing a file. */
+static DECLARE_RWSEM(rocket_cores_lock);
 
 static void
 rocket_vm_destroy(struct kref *kref)
@@ -83,7 +87,19 @@ rocket_open(struct drm_device *dev, struct drm_file *file)
 {
 	struct rocket_device *rdev = to_rocket_device(dev);
 	struct rocket_file_priv *rocket_priv;
+	unsigned int core;
 	int ret;
+
+	guard(rwsem_read)(&rocket_cores_lock);
+	if (!rdev->num_cores)
+		return -ENODEV;
+
+	for (core = 0; core < rdev->max_cores; core++)
+		if (rdev->cores[core].dev)
+			break;
+
+	if (core == rdev->max_cores)
+		return -ENODEV;
 
 	if (!try_module_get(THIS_MODULE))
 		return -EINVAL;
@@ -95,7 +111,7 @@ rocket_open(struct drm_device *dev, struct drm_file *file)
 	}
 
 	rocket_priv->rdev = rdev;
-	rocket_priv->vm = rocket_vm_create(rdev->cores[0].dev);
+	rocket_priv->vm = rocket_vm_create(rdev->cores[core].dev);
 	if (IS_ERR(rocket_priv->vm)) {
 		ret = PTR_ERR(rocket_priv->vm);
 		goto err_free;
@@ -123,7 +139,8 @@ rocket_postclose(struct drm_device *dev, struct drm_file *file)
 {
 	struct rocket_file_priv *rocket_priv = file->driver_priv;
 
-	rocket_job_close(rocket_priv);
+	scoped_guard(rwsem_read, &rocket_cores_lock)
+		rocket_job_close(rocket_priv);
 	rocket_vm_put(rocket_priv->vm);
 	kfree(rocket_priv);
 	module_put(THIS_MODULE);
@@ -176,11 +193,13 @@ static int rocket_core_hw_index(struct device *dev)
 static int rocket_probe(struct platform_device *pdev)
 {
 	int index = rocket_core_hw_index(&pdev->dev);
+	unsigned int core;
 	int ret;
 
 	if (index < 0)
 		return index;
 
+	guard(rwsem_write)(&rocket_cores_lock);
 	if (rdev == NULL) {
 		/* First core probing, initialize DRM device. */
 		rdev_group = devres_open_group(&drm_dev->dev, NULL, GFP_KERNEL);
@@ -198,7 +217,13 @@ static int rocket_probe(struct platform_device *pdev)
 		devres_close_group(&drm_dev->dev, rdev_group);
 	}
 
-	unsigned int core = rdev->num_cores;
+	/* Removing a core must not move any of the surviving schedulers. */
+	for (core = 0; core < rdev->max_cores; core++)
+		if (!rdev->cores[core].dev)
+			break;
+
+	if (core == rdev->max_cores)
+		return -ENOSPC;
 
 	dev_set_drvdata(&pdev->dev, rdev);
 
@@ -210,6 +235,7 @@ static int rocket_probe(struct platform_device *pdev)
 
 	ret = rocket_core_init(&rdev->cores[core]);
 	if (ret) {
+		rdev->cores[core].dev = NULL;
 		rdev->num_cores--;
 
 		if (rdev->num_cores == 0) {
@@ -227,12 +253,16 @@ static int find_core_for_dev(struct device *dev);
 static void rocket_remove(struct platform_device *pdev)
 {
 	struct device *dev = &pdev->dev;
-	int core = find_core_for_dev(dev);
+	int core;
 
+	guard(rwsem_write)(&rocket_cores_lock);
+	core = find_core_for_dev(dev);
 	if (core < 0)
 		return;
 
+	rocket_jobs_quiesce(rdev);
 	rocket_core_fini(&rdev->cores[core]);
+	rdev->cores[core].dev = NULL;
 	rdev->num_cores--;
 
 	if (rdev->num_cores == 0) {

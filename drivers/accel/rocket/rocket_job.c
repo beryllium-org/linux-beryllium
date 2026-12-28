@@ -13,6 +13,7 @@
 #include <linux/iommu.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
+#include <linux/wait_bit.h>
 
 #include "rocket_core.h"
 #include "rocket_device.h"
@@ -210,7 +211,7 @@ static void rocket_attach_object_fences(struct drm_gem_object **bos,
 		dma_resv_add_fence(bos[i]->resv, fence, usage);
 }
 
-static int rocket_job_push(struct rocket_job *job)
+static int rocket_job_push(struct rocket_job *job, struct rocket_file_priv *priv)
 {
 	struct rocket_device *rdev = job->rdev;
 	struct drm_gem_object **bos;
@@ -232,9 +233,10 @@ static int rocket_job_push(struct rocket_job *job)
 		goto err;
 
 	scoped_guard(mutex, &rdev->sched_lock) {
-		drm_sched_job_arm(&job->base);
-
-		job->inference_done_fence = dma_fence_get(&job->base.s_fence->finished);
+		if (!priv->scheds) {
+			ret = -ENODEV;
+			goto err_unlock;
+		}
 
 		ret = rocket_acquire_object_fences(job->in_bos, job->in_bo_count, &job->base, false);
 		if (ret)
@@ -244,8 +246,11 @@ static int rocket_job_push(struct rocket_job *job)
 		if (ret)
 			goto err_unlock;
 
+		/* Every armed job must reach the scheduler. */
+		drm_sched_job_arm(&job->base);
+		job->inference_done_fence = dma_fence_get(&job->base.s_fence->finished);
 		kref_get(&job->refcount); /* put by scheduler job completion */
-
+		atomic_inc(&rdev->pending_jobs);
 		drm_sched_entity_push_job(&job->base);
 	}
 
@@ -300,10 +305,12 @@ static void rocket_job_put(struct rocket_job *job)
 static void rocket_job_free(struct drm_sched_job *sched_job)
 {
 	struct rocket_job *job = to_rocket_job(sched_job);
+	struct rocket_device *rdev = job->rdev;
 
 	drm_sched_job_cleanup(sched_job);
-
 	rocket_job_put(job);
+	if (atomic_dec_and_test(&rdev->pending_jobs))
+		wake_up_var(&rdev->pending_jobs);
 }
 
 static struct rocket_core *sched_to_core(struct rocket_device *rdev,
@@ -522,17 +529,6 @@ int rocket_job_init(struct rocket_core *core)
 	if (core->irq < 0)
 		return core->irq;
 
-	core->irq_enabled = !IS_ENABLED(CONFIG_PM);
-	ret = devm_request_threaded_irq(core->dev, core->irq,
-					rocket_job_irq_handler,
-					rocket_job_irq_handler_thread,
-					IRQF_SHARED, dev_name(core->dev),
-					core);
-	if (ret) {
-		dev_err(core->dev, "failed to request job irq");
-		return ret;
-	}
-
 	core->reset.wq = alloc_ordered_workqueue("rocket-reset-%d", 0, core->index);
 	if (!core->reset.wq)
 		return -ENOMEM;
@@ -546,6 +542,16 @@ int rocket_job_init(struct rocket_core *core)
 		goto err_sched;
 	}
 
+	core->irq_enabled = !IS_ENABLED(CONFIG_PM);
+	ret = request_threaded_irq(core->irq, rocket_job_irq_handler,
+				   rocket_job_irq_handler_thread, IRQF_SHARED,
+				   dev_name(core->dev), core);
+	if (ret) {
+		dev_err(core->dev, "Failed to request job IRQ: %d\n", ret);
+		drm_sched_fini(&core->sched);
+		goto err_sched;
+	}
+
 	return 0;
 
 err_sched:
@@ -555,9 +561,13 @@ err_sched:
 
 void rocket_job_fini(struct rocket_core *core)
 {
-	drm_sched_fini(&core->sched);
-
 	cancel_work_sync(&core->reset.work);
+	flush_workqueue(core->reset.wq);
+	free_irq(core->irq, core);
+
+	/* Fence timeline readers may still hold the scheduler name. */
+	synchronize_rcu();
+	drm_sched_fini(&core->sched);
 	destroy_workqueue(core->reset.wq);
 }
 
@@ -566,33 +576,58 @@ int rocket_job_open(struct rocket_file_priv *rocket_priv)
 	struct rocket_device *rdev = rocket_priv->rdev;
 	struct drm_gpu_scheduler **scheds = kmalloc_objs(*scheds,
 							 rdev->num_cores);
-	unsigned int core;
+	unsigned int core, count = 0;
 	int ret;
 
 	if (!scheds)
 		return -ENOMEM;
 
-	for (core = 0; core < rdev->num_cores; core++)
-		scheds[core] = &rdev->cores[core].sched;
+	for (core = 0; core < rdev->max_cores; core++)
+		if (rdev->cores[core].dev)
+			scheds[count++] = &rdev->cores[core].sched;
 
 	ret = drm_sched_entity_init(&rocket_priv->sched_entity,
 				    DRM_SCHED_PRIORITY_NORMAL,
 				    scheds,
-				    rdev->num_cores, NULL);
-	if (ret)
+				    count, NULL);
+	if (ret) {
 		kfree(scheds);
-	else
-		rocket_priv->scheds = scheds;
+		return ret;
+	}
 
-	return ret;
+	guard(mutex)(&rdev->sched_lock);
+	rocket_priv->scheds = scheds;
+	list_add(&rocket_priv->node, &rdev->clients);
+	return 0;
 }
 
 void rocket_job_close(struct rocket_file_priv *rocket_priv)
 {
-	struct drm_sched_entity *entity = &rocket_priv->sched_entity;
+	if (!rocket_priv->scheds)
+		return;
 
-	drm_sched_entity_destroy(entity);
+	scoped_guard(mutex, &rocket_priv->rdev->sched_lock)
+		list_del(&rocket_priv->node);
+	drm_sched_entity_destroy(&rocket_priv->sched_entity);
 	kfree(rocket_priv->scheds);
+}
+
+void rocket_jobs_quiesce(struct rocket_device *rdev)
+{
+	struct rocket_file_priv *priv, *tmp;
+
+	/* Each entity can refer to any scheduler in the old core set. */
+	scoped_guard(mutex, &rdev->sched_lock) {
+		list_for_each_entry_safe(priv, tmp, &rdev->clients, node) {
+			list_del(&priv->node);
+			drm_sched_entity_fini(&priv->sched_entity);
+			kfree(priv->scheds);
+			priv->scheds = NULL;
+		}
+	}
+
+	/* Jobs can outlive their file. Keep IRQs and timeout recovery live. */
+	wait_var_event(&rdev->pending_jobs, !atomic_read(&rdev->pending_jobs));
 }
 
 int rocket_job_is_idle(struct rocket_core *core)
@@ -648,7 +683,7 @@ static int rocket_ioctl_submit_job(struct drm_device *dev, struct drm_file *file
 
 	rjob->out_bo_count = job->out_bo_handle_count;
 
-	ret = rocket_job_push(rjob);
+	ret = rocket_job_push(rjob, file_priv);
 	if (ret)
 		goto out_cleanup_job;
 
@@ -698,8 +733,11 @@ int rocket_ioctl_submit(struct drm_device *dev, void *data, struct drm_file *fil
 	}
 
 
-	for (i = 0; i < args->job_count; i++)
-		rocket_ioctl_submit_job(dev, file, &jobs[i]);
+	for (i = 0; i < args->job_count; i++) {
+		ret = rocket_ioctl_submit_job(dev, file, &jobs[i]);
+		if (ret)
+			break;
+	}
 
 exit:
 	kvfree(jobs);
