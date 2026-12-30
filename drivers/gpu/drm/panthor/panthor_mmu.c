@@ -2987,9 +2987,7 @@ panthor_vm_create(struct panthor_device *ptdev, bool for_mcu,
 		goto err_sched_fini;
 
 	mair = io_pgtable_ops_to_pgtable(vm->pgtbl_ops)->cfg.arm_lpae_s1_cfg.mair;
-	vm->memattr = mair_to_memattr(mair, ptdev->coherent,
-			      panthor_is_sky1(ptdev) &&
-			      !device_iommu_mapped(ptdev->base.dev));
+	vm->memattr = mair_to_memattr(mair, ptdev->coherent, false);
 
 	mutex_lock(&ptdev->mmu->vm.lock);
 	list_add_tail(&vm->node, &ptdev->mmu->vm.list);
