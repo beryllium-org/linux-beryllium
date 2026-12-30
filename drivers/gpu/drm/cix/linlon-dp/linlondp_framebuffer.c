@@ -93,10 +93,9 @@ static int linlondp_fb_afbc_size_check(struct linlondp_fb *kfb,
 		ALIGN(n_blocks * AFBC_HEADER_SIZE, alignment_header);
 
 	bpp = linlondp_get_afbc_format_bpp(info, fb->modifier);
-	kfb->afbc_size = kfb->offset_payload +
-			 n_blocks * ALIGN(bpp * AFBC_SUPERBLK_PIXELS / 8,
-					  AFBC_SUPERBLK_ALIGNMENT);
-	min_size = kfb->afbc_size + fb->offsets[0];
+	min_size = (u64)fb->offsets[0] + kfb->offset_payload;
+	min_size += (u64)n_blocks * ALIGN(bpp * AFBC_SUPERBLK_PIXELS / 8,
+					 AFBC_SUPERBLK_ALIGNMENT);
 	if (min_size > obj->size) {
 		DRM_DEBUG_KMS(
 			"afbc size check failed, obj_size: 0x%zx. min_size 0x%llx.\n",
@@ -104,6 +103,13 @@ static int linlondp_fb_afbc_size_check(struct linlondp_fb *kfb,
 		goto check_failed;
 	}
 
+	/*
+	 * With linear headers the producer may pad the header array, e.g.
+	 * to render 32x8 blocks in pairs of rows. The minimum size above
+	 * would then clip the last payload. Bound the decoder by the GEM
+	 * object instead, accounting for the offset already in the base.
+	 */
+	kfb->afbc_size = obj->size - fb->offsets[0];
 	fb->obj[0] = obj;
 	return 0;
 

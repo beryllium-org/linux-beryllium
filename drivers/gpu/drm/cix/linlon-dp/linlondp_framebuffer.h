@@ -28,8 +28,8 @@ struct linlondp_fb {
 	u32 aligned_w;
 	/** @aligned_h: aligned frame buffer height */
 	u32 aligned_h;
-	/** @afbc_size: minimum size of afbc */
-	u32 afbc_size;
+	/** @afbc_size: bytes from the AFBC header to the end of the GEM object */
+	size_t afbc_size;
 	/** @offset_payload: start of afbc body buffer */
 	u32 offset_payload;
 };
