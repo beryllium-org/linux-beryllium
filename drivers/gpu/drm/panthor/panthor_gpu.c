@@ -36,6 +36,9 @@ struct panthor_gpu {
 	/** @irq: GPU irq. */
 	struct panthor_irq irq;
 
+	/** @coherency_protocol: Bus protocol programmed before L2 power-up. */
+	u32 coherency_protocol;
+
 	/** @reqs_lock: Lock protecting access to pending_reqs. */
 	spinlock_t reqs_lock;
 
@@ -60,7 +63,7 @@ struct panthor_gpu {
 
 static void panthor_gpu_coherency_set(struct panthor_device *ptdev)
 {
-	u32 val = ptdev->gpu_info.selected_coherency;
+	u32 val = ptdev->gpu->coherency_protocol;
 
 	if (panthor_is_sky1(ptdev) && val != GPU_COHERENCY_NONE) {
 		u32 features = gpu_read(ptdev->gpu->iomem, GPU_COHERENCY_FEATURES);
@@ -501,7 +504,11 @@ int panthor_gpu_coherency_init(struct panthor_device *ptdev)
 	BUILD_BUG_ON(GPU_COHERENCY_ACE_LITE != DRM_PANTHOR_GPU_COHERENCY_ACE_LITE);
 	BUILD_BUG_ON(GPU_COHERENCY_ACE != DRM_PANTHOR_GPU_COHERENCY_ACE);
 
-	/* Start with no coherency, and update it if the device is flagged coherent. */
+	/*
+	 * Sky1 needs ACE-Lite on the bus, but GPU-local shareability does
+	 * not let userspace skip CPU cache maintenance on mapped buffers.
+	 */
+	ptdev->gpu->coherency_protocol = GPU_COHERENCY_NONE;
 	ptdev->gpu_info.selected_coherency = GPU_COHERENCY_NONE;
 	ptdev->coherent = device_get_dma_attr(ptdev->base.dev) == DEV_DMA_COHERENT;
 
@@ -515,7 +522,9 @@ int panthor_gpu_coherency_init(struct panthor_device *ptdev)
 	 */
 	if ((gpu_read(ptdev->gpu->iomem, GPU_COHERENCY_FEATURES) &
 		      GPU_COHERENCY_PROT_BIT(ACE_LITE))) {
-		ptdev->gpu_info.selected_coherency = GPU_COHERENCY_ACE_LITE;
+		ptdev->gpu->coherency_protocol = GPU_COHERENCY_ACE_LITE;
+		if (ptdev->coherent)
+			ptdev->gpu_info.selected_coherency = GPU_COHERENCY_ACE_LITE;
 		return 0;
 	}
 

@@ -25,6 +25,7 @@
 #include <linux/kmemleak.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
+#include <linux/property.h>
 #include <linux/rwsem.h>
 #include <linux/sched.h>
 #include <linux/shmem_fs.h>
@@ -354,6 +355,9 @@ struct panthor_vm {
 
 	/** @for_mcu: True if this is the MCU VM. */
 	bool for_mcu;
+
+	/** @private_cache_only: Only cache VM-exclusive userspace buffers. */
+	bool private_cache_only;
 
 	/**
 	 * @destroyed: True if the VM was destroyed.
@@ -2187,17 +2191,7 @@ static u64 mair_to_memattr(u64 mair, bool coherent, bool force_nc)
 		 * or non-cacheable, we just choose non-cacheable. Device
 		 * memory is also translated to non-cacheable.
 		 */
-		if (!(outer & 3) || !(outer & 4) || !(inner & 4)) {
-			out_attr = AS_MEMATTR_AARCH64_INNER_OUTER_NC |
-				   AS_MEMATTR_AARCH64_SH_MIDGARD_INNER |
-				   AS_MEMATTR_AARCH64_INNER_ALLOC_EXPL(false, false);
-		} else if (force_nc) {
-			/* GPU not fully coherent and no IOMMU to override
-			 * memory attributes at the bus level. Even with
-			 * ACE-Lite, GPU L2 may not evict to SLC in time
-			 * for non-snooping masters like the DPU.
-			 * Force NC to guarantee DRAM visibility.
-			 */
+		if (force_nc || !(outer & 3) || !(outer & 4) || !(inner & 4)) {
 			out_attr = AS_MEMATTR_AARCH64_INNER_OUTER_NC |
 				   AS_MEMATTR_AARCH64_SH_MIDGARD_INNER |
 				   AS_MEMATTR_AARCH64_INNER_ALLOC_EXPL(false, false);
@@ -2265,6 +2259,16 @@ panthor_vm_exec_map_op(struct panthor_vm *vm, u32 flags,
 {
 	struct panthor_gem_object *bo = to_panthor_bo(op->gem.obj);
 	int prot = flags_to_prot(flags);
+
+	/*
+	 * Sky1's DPU cannot snoop the GPU. An exportable BO may become a
+	 * scanout buffer after binding, but VM-exclusive BOs cannot be
+	 * exported. Keep kernel mappings uncached as well: they can be
+	 * exclusive to the VM while still shared with the CPU or firmware.
+	 */
+	if (vm->private_cache_only &&
+	    (!bo->exclusive_vm_root_gem || op->va.addr >= vm->user_va_range))
+		prot &= ~IOMMU_CACHE;
 
 	if (flags & DRM_PANTHOR_VM_BIND_OP_MAP_SPARSE)
 		return panthor_vm_map_sparse(vm, op->va.addr, prot,
@@ -2919,6 +2923,7 @@ panthor_vm_create(struct panthor_device *ptdev, bool for_mcu,
 	struct io_pgtable_cfg pgtbl_cfg;
 	u64 mair, min_va, va_range;
 	struct panthor_vm *vm;
+	bool force_nc = false;
 	int ret;
 
 	vm = kzalloc_obj(*vm);
@@ -2986,8 +2991,19 @@ panthor_vm_create(struct panthor_device *ptdev, bool for_mcu,
 	if (ret)
 		goto err_sched_fini;
 
+	/*
+	 * Keep the original uncached attributes for the MCU and fall back
+	 * to them if firmware still tells the DMA layer to skip cache sync.
+	 * Otherwise select the uncached attribute per mapping.
+	 */
+	if (panthor_is_sky1(ptdev) && !device_iommu_mapped(ptdev->base.dev)) {
+		force_nc = for_mcu ||
+			   device_get_dma_attr(ptdev->base.dev) != DEV_DMA_NON_COHERENT;
+		vm->private_cache_only = !force_nc;
+	}
+
 	mair = io_pgtable_ops_to_pgtable(vm->pgtbl_ops)->cfg.arm_lpae_s1_cfg.mair;
-	vm->memattr = mair_to_memattr(mair, ptdev->coherent, false);
+	vm->memattr = mair_to_memattr(mair, ptdev->coherent, force_nc);
 
 	mutex_lock(&ptdev->mmu->vm.lock);
 	list_add_tail(&vm->node, &ptdev->mmu->vm.list);
