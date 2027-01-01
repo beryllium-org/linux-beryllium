@@ -35,9 +35,15 @@
  * VP9 segmap size: ceil(width/64) * ceil(height/64) * 256 / 4.
  * For 4K (3840x2160): 60 * 34 * 64 = 130,560 bytes.
  * For 8K (7680x4320): 120 * 68 * 64 = 522,240 bytes.
- * Use an 8K-safe value, which also covers the 4096x2304 format limit.
+ * Use an 8K-safe value. rkvdec_vp9_start() refuses formats that need more.
  */
 #define RKVDEC_VP9_MAX_SEGMAP_SIZE	524288
+
+static inline size_t rkvdec_vp9_segmap_size(unsigned int width,
+					    unsigned int height)
+{
+	return DIV_ROUND_UP(width, 64) * DIV_ROUND_UP(height, 64) * 64;
+}
 
 struct rkvdec_vp9_intra_mode_probs {
 	u8 y_mode[105];
@@ -1098,6 +1104,12 @@ static int rkvdec_vp9_start(struct rkvdec_ctx *ctx)
 	/* frame header */
 	ctrl = v4l2_ctrl_find(&ctx->ctrl_hdl, V4L2_CID_STATELESS_VP9_FRAME);
 	if (!ctrl)
+		return -EINVAL;
+
+	/* No frame is larger than the OUTPUT format, see validate_dec_params(). */
+	if (rkvdec_vp9_segmap_size(ctx->coded_fmt.fmt.pix_mp.width,
+				   ctx->coded_fmt.fmt.pix_mp.height) >
+	    RKVDEC_VP9_MAX_SEGMAP_SIZE)
 		return -EINVAL;
 
 	vp9_ctx = kzalloc(sizeof(*vp9_ctx), GFP_KERNEL);
