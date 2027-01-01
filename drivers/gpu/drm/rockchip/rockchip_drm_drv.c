@@ -402,6 +402,11 @@ static struct component_match *rockchip_drm_match_add(struct device *dev)
 			if (!d)
 				break;
 
+			/* A matching platform device need not have probed. */
+			if (IS_ENABLED(CONFIG_ROCKCHIP_DW_DP) && drv == &dw_dp_driver &&
+			    rockchip_dw_dp_has_disabled_tcpc(dev_of_node(d)))
+				continue;
+
 			device_link_add(dev, d, DL_FLAG_STATELESS);
 			component_match_add(dev, &match, component_compare_dev, d);
 		} while (true);

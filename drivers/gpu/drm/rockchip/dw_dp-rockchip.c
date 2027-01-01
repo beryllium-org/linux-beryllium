@@ -11,6 +11,7 @@
 #include <linux/media-bus-format.h>
 #include <linux/mfd/syscon.h>
 #include <linux/of_device.h>
+#include <linux/of_graph.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 #include <linux/regmap.h>
@@ -197,6 +198,33 @@ static const struct component_ops dw_dp_rockchip_component_ops = {
 	.unbind = dw_dp_rockchip_unbind,
 };
 
+/*
+ * On the ROCK 5B family the bootloader may leave the FUSB302 disabled.
+ * The connector itself is still available, but its parent will never
+ * register the HPD bridge. Follow the same path as DW DP (port 1) and
+ * the USBDP PHY's auxiliary bridge (port 0), not the SBU connection.
+ */
+bool rockchip_dw_dp_has_disabled_tcpc(const struct device_node *np)
+{
+	if (!np)
+		return false;
+
+	struct device_node *phy __free(device_node) = of_graph_get_remote_node(np, 1, 0);
+
+	if (!phy || !of_device_is_compatible(phy, "rockchip,rk3588-usbdp-phy"))
+		return false;
+
+	struct device_node *connector __free(device_node) = of_graph_get_remote_node(phy, 0, 0);
+
+	if (!connector || !of_device_is_compatible(connector, "usb-c-connector"))
+		return false;
+
+	struct device_node *tcpc __free(device_node) = of_get_parent(connector);
+
+	return tcpc && of_device_is_compatible(tcpc, "fcs,fusb302") &&
+	       !of_device_is_available(tcpc);
+}
+
 static int dw_dp_rockchip_probe(struct platform_device *pdev)
 {
 	const struct rockchip_dw_dp_plat_data *plat_data_const;
@@ -205,6 +233,9 @@ static int dw_dp_rockchip_probe(struct platform_device *pdev)
 	struct rockchip_dw_dp *dp;
 	struct resource *res;
 	int id, ret;
+
+	if (rockchip_dw_dp_has_disabled_tcpc(dev_of_node(dev)))
+		return -ENODEV;
 
 	plat_data_const = device_get_match_data(dev);
 	if (!plat_data_const)
