@@ -623,15 +623,17 @@ static void config_registers(struct rkvdec_ctx *ctx,
 	regs->common.reg026_block_gating_en.cru_auto_gating_e = 1;
 	regs->common.reg026_block_gating_en.reg_cfg_gating_en = 1;
 
-	/* Set timeout threshold */
+	/*
+	 * Superblock padding takes 7680x4320 past RKVDEC_8K_PIXELS.
+	 * The segment map limits VP9 frames to 8192 superblocks, so
+	 * the 8K timeout covers even the largest accepted frame.
+	 */
 	if (pixels < RKVDEC_1080P_PIXELS)
 		regs->common.reg032_timeout_threshold = RKVDEC_TIMEOUT_1080p;
 	else if (pixels < RKVDEC_4K_PIXELS)
 		regs->common.reg032_timeout_threshold = RKVDEC_TIMEOUT_4K;
-	else if (pixels < RKVDEC_8K_PIXELS)
-		regs->common.reg032_timeout_threshold = RKVDEC_TIMEOUT_8K;
 	else
-		regs->common.reg032_timeout_threshold = RKVDEC_TIMEOUT_MAX;
+		regs->common.reg032_timeout_threshold = RKVDEC_TIMEOUT_8K;
 
 	/*
 	 * Reset count buffer, because decoder only output intra related syntax
