@@ -594,10 +594,10 @@ static const struct rkvdec_coded_fmt_desc vdpu381_coded_fmts[] = {
 		.fourcc = V4L2_PIX_FMT_VP9_FRAME,
 		.frmsize = {
 			.min_width = 64,
-			.max_width = 4096,
+			.max_width = 7680,
 			.step_width = 64,
 			.min_height = 64,
-			.max_height = 2304,
+			.max_height = 7680,
 			.step_height = 64,
 		},
 		.ctrls = &vdpu381_vp9_ctrls,
