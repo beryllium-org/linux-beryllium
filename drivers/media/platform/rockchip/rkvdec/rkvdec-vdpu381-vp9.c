@@ -805,6 +805,18 @@ static int validate_dec_params(struct rkvdec_ctx *ctx,
 		return -EINVAL;
 	}
 
+	/*
+	 * The RCB buffers are allocated when the OUTPUT queue starts, while
+	 * the CAPTURE format can still grow after that.
+	 */
+	if (aligned_width > ctx->coded_fmt.fmt.pix_mp.width ||
+	    aligned_height > ctx->coded_fmt.fmt.pix_mp.height) {
+		dev_err_ratelimited(ctx->dev->dev,
+				    "resolution %ux%u exceeds the OUTPUT format\n",
+				    aligned_width, aligned_height);
+		return -EINVAL;
+	}
+
 	return 0;
 }
 
