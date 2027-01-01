@@ -103,8 +103,15 @@ static void rkvdec_fill_decoded_pixfmt(struct rkvdec_ctx *ctx,
 				       u32 *colmv_offset)
 {
 	const struct rkvdec_variant *variant = ctx->dev->variant;
+	u8 stride_alignment = 1;
 
-	v4l2_fill_pixfmt_mp(pix_mp, pix_mp->pixelformat, pix_mp->width, pix_mp->height);
+	/* Mali needs 64-byte strides when importing NV15 as byte planes. */
+	if (pix_mp->pixelformat == V4L2_PIX_FMT_NV15 &&
+	    (variant->quirks & RKVDEC_QUIRK_NV15_64B_STRIDE))
+		stride_alignment = 64;
+
+	v4l2_fill_pixfmt_mp_aligned(pix_mp, pix_mp->pixelformat, pix_mp->width,
+				    pix_mp->height, stride_alignment);
 
 	if (colmv_offset)
 		*colmv_offset = pix_mp->plane_fmt[0].sizeimage;
@@ -1793,6 +1800,7 @@ static const struct rkvdec_variant vdpu381_variant = {
 	.rcb_sizes = vdpu381_rcb_sizes,
 	.num_rcb_sizes = ARRAY_SIZE(vdpu381_rcb_sizes),
 	.ops = &vdpu381_variant_ops,
+	.quirks = RKVDEC_QUIRK_NV15_64B_STRIDE,
 };
 
 static const struct rcb_size_info vdpu383_rcb_sizes[] = {

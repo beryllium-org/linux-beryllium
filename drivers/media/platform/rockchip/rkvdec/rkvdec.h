@@ -24,6 +24,7 @@
 #include <media/videobuf2-dma-contig.h>
 
 #define RKVDEC_QUIRK_DISABLE_QOS	BIT(0)
+#define RKVDEC_QUIRK_NV15_64B_STRIDE	BIT(1)
 
 #define RKVDEC_1080P_PIXELS		(1920 * 1088)
 #define RKVDEC_4K_PIXELS		(4096 * 2304)

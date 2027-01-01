@@ -384,11 +384,7 @@ static dma_addr_t get_mv_base_addr(struct rkvdec_ctx *ctx,
 	unsigned int aligned_pitch, aligned_height, yuv_len;
 
 	aligned_height = round_up(buf->vp9.height, 64);
-	/*
-	 * Use the stride of the CAPTURE format. Rounding width * bit_depth up
-	 * to 512 bits gives 2432 bytes for a 1920 pixel NV15 line, but the
-	 * buffer has 2400.
-	 */
+	/* The negotiated CAPTURE stride includes any NV15 row padding. */
 	aligned_pitch = ctx->decoded_fmt.fmt.pix_mp.plane_fmt[0].bytesperline;
 	yuv_len = (aligned_height * aligned_pitch * 3) / 2;
 
