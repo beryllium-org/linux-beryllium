@@ -43,6 +43,15 @@
 	};
 };
 
+/*
+ * The DisplayPort bridge chain needs usbc0, which has status "fail" unless the
+ * bootloader enables it. Without usbc0 the DP controller never probes, and the
+ * display subsystem waits for it without bringing up HDMI.
+ */
+&dp0 {
+	status = "disabled";
+};
+
 &hdmi_receiver {
 	hpd-gpios = <&gpio1 RK_PC6 GPIO_ACTIVE_LOW>;
 	status = "okay";
