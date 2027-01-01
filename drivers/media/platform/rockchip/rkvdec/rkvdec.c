@@ -1055,6 +1055,7 @@ static int rkvdec_start_streaming(struct vb2_queue *q, unsigned int count)
 	struct rkvdec_ctx *ctx = vb2_get_drv_priv(q);
 	const struct rkvdec_coded_fmt_desc *desc;
 	const struct rkvdec_variant *variant = ctx->dev->variant;
+	struct vb2_v4l2_buffer *vbuf;
 	int ret;
 
 	if (V4L2_TYPE_IS_CAPTURE(q->type))
@@ -1066,7 +1067,7 @@ static int rkvdec_start_streaming(struct vb2_queue *q, unsigned int count)
 
 	ret = rkvdec_allocate_rcb(ctx, variant->rcb_sizes, variant->num_rcb_sizes);
 	if (ret)
-		return ret;
+		goto err_return_bufs;
 
 	if (desc->ops->start) {
 		ret = desc->ops->start(ctx);
@@ -1078,6 +1079,9 @@ static int rkvdec_start_streaming(struct vb2_queue *q, unsigned int count)
 
 err_ops_start:
 	rkvdec_free_rcb(ctx);
+err_return_bufs:
+	while ((vbuf = v4l2_m2m_src_buf_remove(ctx->fh.m2m_ctx)))
+		v4l2_m2m_buf_done(vbuf, VB2_BUF_STATE_QUEUED);
 
 	return ret;
 }
