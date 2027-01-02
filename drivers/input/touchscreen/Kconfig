@@ -1417,6 +1417,7 @@ config TOUCHSCREEN_HIMAX_HX83112B
 config TOUCHSCREEN_HIMAX_HX83121
 	tristate "Himax hx83121a touchscreen driver"
 	depends on I2C
+	depends on DRM || !DRM
 	select REGMAP_I2C
 	help
 	  Say Y here to enable support for Himax hx83121a touchscreens,

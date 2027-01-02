@@ -31,6 +31,8 @@
 #include <linux/unaligned.h>
 #include <linux/workqueue.h>
 
+#include <drm/drm_panel.h>
+
 #define HIMAX_MAX_POINTS		10
 
 /*
@@ -136,6 +138,9 @@ struct himax_ts_data {
 	struct regmap *regmap;
 	struct touchscreen_properties props;
 	unsigned int max_points;
+	struct drm_panel_follower follower;
+	struct work_struct init_work;
+	bool initialized;
 };
 
 static const struct regmap_config himax_regmap_config = {
@@ -742,16 +747,26 @@ static irqreturn_t himax_irq_handler(int irq, void *dev_id)
 	return IRQ_HANDLED;
 }
 
-static int himax_suspend(struct device *dev)
+static void himax_stop(struct himax_ts_data *ts)
 {
-	struct himax_ts_data *ts = dev_get_drvdata(dev);
-
 	disable_irq(ts->client->irq);
+	input_mt_sync_frame(ts->input_dev);
+	input_sync(ts->input_dev);
+
 	if (ts->pen) {
 		cancel_delayed_work_sync(&ts->pen_timeout);
 		himax_pen_release(ts->pen);
 		ts->have_pen_tail = false;
 	}
+}
+
+static int himax_suspend(struct device *dev)
+{
+	struct himax_ts_data *ts = dev_get_drvdata(dev);
+
+	/* Panel followers are quiesced by DRM, even outside system sleep. */
+	if (!ts->follower.panel)
+		himax_stop(ts);
 
 	return 0;
 }
@@ -760,45 +775,19 @@ static int himax_resume(struct device *dev)
 {
 	struct himax_ts_data *ts = dev_get_drvdata(dev);
 
-	enable_irq(ts->client->irq);
+	if (!ts->follower.panel)
+		enable_irq(ts->client->irq);
 
 	return 0;
 }
 
 static DEFINE_SIMPLE_DEV_PM_OPS(himax_pm_ops, himax_suspend, himax_resume);
 
-static int himax_probe(struct i2c_client *client)
+static int himax_init(struct himax_ts_data *ts)
 {
+	struct i2c_client *client = ts->client;
 	struct device *dev = &client->dev;
-	struct himax_ts_data *ts;
 	int error;
-
-	if (!i2c_check_functionality(client->adapter, I2C_FUNC_I2C)) {
-		dev_err(dev, "I2C check functionality failed\n");
-		return -ENXIO;
-	}
-
-	ts = devm_kzalloc(dev, sizeof(*ts), GFP_KERNEL);
-	if (!ts)
-		return -ENOMEM;
-
-	i2c_set_clientdata(client, ts);
-	ts->client = client;
-	ts->max_points = HIMAX_MAX_POINTS;
-
-	ts->regmap = devm_regmap_init_i2c(client, &himax_regmap_config);
-	error = PTR_ERR_OR_ZERO(ts->regmap);
-	if (error) {
-		dev_err(dev, "Failed to initialize regmap: %d\n", error);
-		return error;
-	}
-
-	ts->gpiod_rst = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
-	error = PTR_ERR_OR_ZERO(ts->gpiod_rst);
-	if (error) {
-		dev_err(dev, "Failed to get reset GPIO: %d\n", error);
-		return error;
-	}
 
 	himax_reset(ts);
 
@@ -856,6 +845,113 @@ static int himax_probe(struct i2c_client *client)
 	return 0;
 }
 
+static void himax_init_work(struct work_struct *work)
+{
+	struct himax_ts_data *ts = container_of(work, struct himax_ts_data, init_work);
+	struct device *dev = &ts->client->dev;
+	int error;
+
+	/* Roll back partial input registration before the next panel prepare. */
+	if (!devres_open_group(dev, ts, GFP_KERNEL)) {
+		dev_err(dev, "Failed to allocate input resource group\n");
+		return;
+	}
+
+	error = himax_init(ts);
+	if (error) {
+		devres_release_group(dev, ts);
+		dev_err(dev, "Failed to initialize touchscreen: %d\n", error);
+		return;
+	}
+
+	devres_remove_group(dev, ts);
+	/* Publish the input devices and IRQ to himax_panel_unpreparing(). */
+	smp_store_release(&ts->initialized, true);
+}
+
+static int himax_panel_prepared(struct drm_panel_follower *follower)
+{
+	struct himax_ts_data *ts = container_of(follower, struct himax_ts_data, follower);
+
+	/* Keep the initial firmware handshake out of the modeset path. */
+	if (ts->initialized)
+		enable_irq(ts->client->irq);
+	else
+		queue_work(system_freezable_wq, &ts->init_work);
+
+	return 0;
+}
+
+static int himax_panel_unpreparing(struct drm_panel_follower *follower)
+{
+	struct himax_ts_data *ts = container_of(follower, struct himax_ts_data, follower);
+
+	/* Finish all I2C access before the panel loses power. */
+	cancel_work_sync(&ts->init_work);
+	/* Pair with himax_init_work() if it registered the IRQ. */
+	if (smp_load_acquire(&ts->initialized))
+		himax_stop(ts);
+
+	return 0;
+}
+
+static const struct drm_panel_follower_funcs himax_panel_funcs = {
+	.panel_prepared = himax_panel_prepared,
+	.panel_unpreparing = himax_panel_unpreparing,
+};
+
+static int himax_probe(struct i2c_client *client)
+{
+	struct device *dev = &client->dev;
+	struct himax_ts_data *ts;
+	int error;
+
+	if (!i2c_check_functionality(client->adapter, I2C_FUNC_I2C)) {
+		dev_err(dev, "I2C check functionality failed\n");
+		return -ENXIO;
+	}
+
+	ts = devm_kzalloc(dev, sizeof(*ts), GFP_KERNEL);
+	if (!ts)
+		return -ENOMEM;
+
+	i2c_set_clientdata(client, ts);
+	ts->client = client;
+	ts->max_points = HIMAX_MAX_POINTS;
+
+	ts->regmap = devm_regmap_init_i2c(client, &himax_regmap_config);
+	error = PTR_ERR_OR_ZERO(ts->regmap);
+	if (error) {
+		dev_err(dev, "Failed to initialize regmap: %d\n", error);
+		return error;
+	}
+
+	ts->gpiod_rst = devm_gpiod_get(dev, "reset", GPIOD_OUT_HIGH);
+	error = PTR_ERR_OR_ZERO(ts->gpiod_rst);
+	if (error) {
+		dev_err(dev, "Failed to get reset GPIO: %d\n", error);
+		return error;
+	}
+
+	if (!drm_is_panel_follower(dev))
+		return himax_init(ts);
+
+	INIT_WORK(&ts->init_work, himax_init_work);
+	ts->follower.funcs = &himax_panel_funcs;
+	return drm_panel_add_follower(dev, &ts->follower);
+}
+
+static void himax_remove(struct i2c_client *client)
+{
+	struct himax_ts_data *ts = i2c_get_clientdata(client);
+
+	/* Detach before devres releases anything allocated by init_work. */
+	if (ts->follower.panel)
+		drm_panel_remove_follower(&ts->follower);
+	else
+		himax_stop(ts);
+}
+
 static const struct i2c_device_id himax_ts_id[] = {
 	{ .name = "hx83121a" },
 	{ /* sentinel */ }
@@ -870,6 +966,8 @@ MODULE_DEVICE_TABLE(of, himax_of_match);
 
 static struct i2c_driver himax_ts_driver = {
 	.probe = himax_probe,
+	.remove = himax_remove,
+	.shutdown = himax_remove,
 	.id_table = himax_ts_id,
 	.driver = {
 		.name = "himax-hx83121a-ts",
