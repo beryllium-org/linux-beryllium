@@ -175,6 +175,7 @@
 			reg = <0x48>;
 			interrupt-parent = <&gpio1>;
 			interrupts = <RK_PB5 IRQ_TYPE_LEVEL_LOW>;
+			panel = <&panel>;
 			pinctrl-names = "default";
 			pinctrl-0 = <&touch_int &touch_rst>;
 			reset-gpios = <&gpio1 RK_PB4 GPIO_ACTIVE_LOW>;
@@ -418,7 +419,7 @@
 	#size-cells = <0>;
 	status = "okay";
 
-	panel@0 {
+	panel: panel@0 {
 		/*
 		 * CSOT PNC357DB1 (FydeTab Duo variant), driven by
 		 * panel-himax-hx83121a. Backlight is pwm-backlight.
